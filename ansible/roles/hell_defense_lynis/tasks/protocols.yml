@@ -1,0 +1,36 @@
+- name: 読み込ませないプロトコル
+  ansible.builtin.copy:
+    content: |
+      # hell-defense: lynis の NETW-3200。Ansible が置く
+      {% for p in helldef_lynis_protocols %}
+      install {{ p }} /bin/false
+      blacklist {{ p }}
+      {% endfor %}
+    dest: /etc/modprobe.d/hell-defense-protocols.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: helldef_lynis_on | bool and helldef_lynis_protocols | length > 0
+
+- name: 読み込ませないプロトコルの設定を外す
+  ansible.builtin.file:
+    path: /etc/modprobe.d/hell-defense-protocols.conf
+    state: absent
+  when: not (helldef_lynis_on | bool and helldef_lynis_protocols | length > 0)
+
+- name: 読み込まれているカーネルモジュール
+  ansible.builtin.slurp:
+    src: /proc/modules
+  register: helldef_lynis_modules
+
+# 使われていて外せなければ、次の再起動から読み込まれなくなる
+- name: 読み込まれているプロトコルを外す
+  ansible.builtin.command:
+    argv: [modprobe, -r, "{{ item }}"]
+  loop: "{{ helldef_lynis_protocols }}"
+  register: helldef_lynis_unloaded
+  changed_when: helldef_lynis_unloaded.rc == 0
+  failed_when: false
+  when: >-
+    helldef_lynis_on | bool and not ansible_check_mode and
+    item in (helldef_lynis_modules.content | b64decode).splitlines() | map('split') | map('first')

@@ -1,0 +1,18 @@
+[package]
+name = "hell-audit-module-example-service"
+description = "外部モジュールの見本 (架空のサービス)。写して使う"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hell-audit-core.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,24 @@
+# 数分から数十分かかるので、終わるのは待たない
+- name: 1 回集める
+  ansible.builtin.systemd_service:
+    name: hell-audit-collect.service
+    state: started
+    no_block: true
+  when: not ansible_check_mode
+
+# 送る設定だけが変わったとき。前に何度も失敗していても、すぐに送り直せるようにする
+- name: 送れるようにする
+  ansible.builtin.command:
+    argv: [systemctl, reset-failed, hell-audit-send.service]
+  changed_when: true
+  failed_when: false
+  listen: 送り直す
+  when: not ansible_check_mode
+
+- name: 送る
+  ansible.builtin.systemd_service:
+    name: hell-audit-send.service
+    state: restarted
+    no_block: true
+  listen: 送り直す
+  when: not ansible_check_mode

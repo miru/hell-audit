@@ -1,0 +1,211 @@
+- name: auditd を入れる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: packages
+  vars:
+    helldef_want: [auditd]
+
+# --- 規則に書くものを、このサーバーに合わせる ---------------------------------------
+- name: 防御の role が置くファイル (network_config で見る)
+  ansible.builtin.set_fact:
+    helldef_auditd_paths_wanted: >-
+      {{ helldef_auditd_network_paths + [
+           '/etc/hell-defense/',
+           helldef_os.nginx_conf_d ~ '/hell-defense-webscan.conf',
+           helldef_os.nginx_conf_d ~ '/hell-defense-modsecurity.conf',
+           '/usr/local/sbin/hell-defense-webscan-ban',
+           '/usr/local/sbin/hell-defense-portscan-ban',
+           '/usr/local/sbin/hell-defense-blocklist',
+           '/usr/local/sbin/hell-defense-scanblock-learn',
+           '/usr/local/sbin/hell-defense-geoblock-fetch',
+           '/usr/local/sbin/hell-defense-backup'] }}
+
+# 無いフォルダは監視を置けない。ファイルは、入っているフォルダがあれば置ける
+- name: 監視するパスがあるか
+  ansible.builtin.stat:
+    path: "{{ item if item.endswith('/') else (item | dirname) }}"
+  loop: "{{ helldef_auditd_paths_wanted + (helldef_auditd_ssh_dirs | map('regex_replace', '/*$', '/') | list) }}"
+  register: helldef_auditd_stat
+
+- name: ~/.ssh/agent があるか (エージェントの転送のソケット)
+  ansible.builtin.stat:
+    path: "{{ item }}/agent"
+  loop: "{{ helldef_auditd_ssh_dirs | map('regex_replace', '/*$', '') | list }}"
+  register: helldef_auditd_agent_stat
+
+- name: sshd-session があるか
+  ansible.builtin.stat:
+    path: "{{ helldef_os.sshd_session }}"
+  register: helldef_auditd_session_stat
+
+- name: Web サーバーのユーザー
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ helldef_os.web_user }}"
+    fail_key: false
+
+- name: 規則に書くもの
+  ansible.builtin.set_fact:
+    helldef_auditd_network_existing: >-
+      {{ helldef_auditd_stat.results | selectattr('stat.exists') | map(attribute='item')
+         | select('in', helldef_auditd_paths_wanted) | list }}
+    helldef_auditd_ssh_existing: >-
+      {{ helldef_auditd_stat.results | selectattr('stat.exists') | map(attribute='item')
+         | reject('in', helldef_auditd_paths_wanted) | map('regex_replace', '/$', '') | list }}
+    helldef_auditd_agent_dirs: >-
+      {{ helldef_auditd_agent_stat.results | selectattr('stat.exists') | map(attribute='stat.path') | list }}
+    helldef_auditd_sshd_session: >-
+      {{ helldef_os.sshd_session if helldef_auditd_session_stat.stat.exists else '' }}
+    # 無いユーザーなら空 (規則を書かない)
+    helldef_auditd_web_uid: >-
+      {{ ((ansible_facts.getent_passwd | default({})).get(helldef_os.web_user) or ['', ''])[1] }}
+
+# --- 規則が固定されていれば、変えられない -------------------------------------------
+- name: 今の監査の状態
+  ansible.builtin.command:
+    argv: [auditctl, -s]
+  register: helldef_auditd_status
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: 規則が固定されているか
+  ansible.builtin.set_fact:
+    helldef_auditd_locked: "{{ helldef_auditd_status.stdout is search('(?m)^enabled 2') }}"
+
+# --- 入れる前の設定を残す (外すときに戻す。最初に入れたときだけ) ---------------------
+- name: 入れる前の設定を残すフォルダ
+  ansible.builtin.file:
+    path: /var/lib/hell-defense/auditd-original
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: 入れる前の auditd.conf を残す
+  ansible.builtin.copy:
+    src: /etc/audit/auditd.conf
+    dest: /var/lib/hell-defense/auditd-original/auditd.conf
+    remote_src: true
+    force: false
+    mode: "0600"
+  when: not ansible_check_mode
+
+- name: パッケージの規則 (audit.rules) があるか
+  ansible.builtin.stat:
+    path: /etc/audit/rules.d/audit.rules
+  register: helldef_auditd_dist
+
+# --- 安全装置 (規則と auditd.conf を、今の状態に戻す) ----------------------------------
+- name: 安全装置
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: arm
+  when: not ansible_check_mode and not helldef_auditd_locked
+  vars:
+    guard_name: auditd
+    guard_prepare: |
+      rm -rf /var/lib/hell-defense/rollback/auditd
+      mkdir -m 0700 /var/lib/hell-defense/rollback/auditd
+      cp -a /etc/audit/rules.d /etc/audit/auditd.conf /var/lib/hell-defense/rollback/auditd/
+    guard_script: |
+      rm -rf /etc/audit/rules.d
+      cp -a /var/lib/hell-defense/rollback/auditd/rules.d /etc/audit/rules.d
+      cp -a /var/lib/hell-defense/rollback/auditd/auditd.conf /etc/audit/auditd.conf
+      augenrules --load
+      systemctl kill --kill-whom=main --signal=SIGHUP auditd
+
+# --- 規則 -------------------------------------------------------------------------
+# パッケージの規則 (-D、-b、-f だけ) は 10-hell-defense-base.rules と重なるので外し、外すときに戻す
+- name: パッケージの規則を残す
+  ansible.builtin.copy:
+    src: /etc/audit/rules.d/audit.rules
+    dest: /var/lib/hell-defense/auditd-original/audit.rules
+    remote_src: true
+    force: false
+    mode: "0600"
+  when: helldef_auditd_dist.stat.exists and not ansible_check_mode
+
+- name: パッケージの規則を外す
+  ansible.builtin.file:
+    path: /etc/audit/rules.d/audit.rules
+    state: absent
+  register: helldef_auditd_dist_removed
+
+- name: 規則のファイル
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/audit/rules.d/{{ item }}"
+    owner: root
+    group: root
+    mode: "0640"
+  loop:
+    - 10-hell-defense-base.rules
+    - 30-hell-defense.rules
+    - 99-hell-defense-finalize.rules
+  register: helldef_auditd_rules
+
+# --- auditd.conf --------------------------------------------------------------------
+- name: auditd.conf
+  ansible.builtin.lineinfile:
+    path: /etc/audit/auditd.conf
+    regexp: '^\s*{{ item.key }}\s*='
+    line: "{{ item.key }} = {{ item.value }}"
+  loop: "{{ helldef_auditd_conf | dict2items }}"
+  register: helldef_auditd_confd
+
+- name: 監査のログのフォルダは root だけ
+  ansible.builtin.file:
+    path: /var/log/audit
+    state: directory
+    mode: "0700"
+
+# --- 読み込む -----------------------------------------------------------------------
+- name: 規則を読み込む
+  ansible.builtin.command:
+    argv: [augenrules, --load]
+  register: helldef_auditd_load
+  when: >-
+    not ansible_check_mode and not helldef_auditd_locked and
+    (helldef_auditd_rules is changed or helldef_auditd_dist_removed is changed)
+  # augenrules は、読めない規則があっても 0 で終わることがある
+  failed_when: >-
+    helldef_auditd_load.rc != 0 or
+    (helldef_auditd_load.stdout ~ helldef_auditd_load.stderr) is search('(?i)error|there was an error|unknown|invalid')
+
+- name: 固定されているので、規則は次の起動から
+  ansible.builtin.debug:
+    msg: 規則が固定されている (enabled 2)。置いた規則は、次の起動から効く。安全装置は使わない
+  when: helldef_auditd_locked and helldef_auditd_rules is changed
+
+- name: auditd を動かす
+  ansible.builtin.systemd_service:
+    name: auditd
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+# auditd は止めること (restart) を断り、Ubuntu の unit には reload も無いので、SIGHUP で読み直させる
+- name: auditd.conf を読み直す
+  ansible.builtin.command:
+    argv: [systemctl, kill, --kill-whom=main, --signal=SIGHUP, auditd]
+  when: not ansible_check_mode and helldef_auditd_confd is changed
+
+- name: 確かめる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: confirm
+  when: not ansible_check_mode and not helldef_auditd_locked
+  vars:
+    guard_name: auditd
+    guard_check: [auditctl, -s]
+
+# --- 起動オプション (確かめたあと。再起動まで効かないので、安全装置では戻さない) ----------
+- name: 起動オプション audit=1
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: kernel_args
+  vars:
+    helldef_kargs_name: audit
+    helldef_kargs: ["audit=1", "audit_backlog_limit={{ helldef_auditd_backlog }}"]
+    helldef_kargs_state: "{{ 'present' if helldef_auditd_boot | bool else 'absent' }}"

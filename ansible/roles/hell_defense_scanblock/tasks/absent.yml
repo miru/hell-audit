@@ -1,0 +1,44 @@
+- name: 入っている unit
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ item }}"
+  loop: [hell-defense-scanblock-learn.timer, hell-defense-scanblock.service]
+  register: helldef_scanblock_units
+
+- name: タイマーとサービスを止める (サービスを止めるとテーブルを消す)
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    enabled: false
+    state: stopped
+  loop: "{{ helldef_scanblock_units.results | selectattr('stat.exists') }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not ansible_check_mode
+
+- name: テーブルが残っていれば消す
+  ansible.builtin.command:
+    argv: [nft, delete, table, inet, hell_scanblock]
+  register: helldef_scanblock_deleted
+  changed_when: helldef_scanblock_deleted.rc == 0
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: ファイルを消す (学んだ一覧も)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/hell-defense-scanblock.service
+    - /etc/systemd/system/hell-defense-scanblock-learn.service
+    - /etc/systemd/system/hell-defense-scanblock-learn.timer
+    - /usr/local/sbin/hell-defense-scanblock-learn
+    - /etc/hell-defense/scanblock.txt
+    - /var/lib/private/hell-defense-scanblock
+    - /var/lib/hell-defense-scanblock
+    - /var/lib/hell-defense/rollback/scanblock.txt
+    - /var/lib/hell-defense/rollback/scanblock.sh
+  register: helldef_scanblock_removed
+
+- name: systemd に読ませる
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: helldef_scanblock_removed is changed and not ansible_check_mode

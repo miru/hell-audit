@@ -1,0 +1,48 @@
+# RHEL 系: firewalld の区画に規則を足す・外す (--permanent で書いてから読み直す)。
+#   helldef_fw_add: 足す規則、helldef_fw_del: 外す規則 (main.yml が present / absent から決める)
+- name: firewalld では使えない書き方
+  ansible.builtin.assert:
+    that: (helldef_fw_add + helldef_fw_del) | selectattr('interface', 'defined') | list | length == 0
+    fail_msg: >-
+      interface は ufw だけ。firewalld では、インターフェースを区画に入れる
+      (例: firewall-cmd --permanent --zone=trusted --add-interface=tailscale0) か、from で送信元を絞る
+    quiet: true
+
+- name: firewalld を入れる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: packages
+  vars:
+    helldef_want: [firewalld]
+  when: helldef_firewall == 'present'
+
+- name: 動いているか
+  ansible.builtin.command:
+    argv: [systemctl, is-active, firewalld]
+  register: helldef_fw_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: 止まっているときの区画の中身
+  ansible.builtin.command:
+    argv: "{{ ['firewall-offline-cmd', '--list-all'] + (['--zone=' ~ helldef_firewall_zone] if helldef_firewall_zone | length > 0 else []) }}"
+  register: helldef_fw_offline
+  changed_when: false
+  check_mode: false
+  # 入っていなければ (--check で初めて入れるときなど)、SSH の規則を確かめる側が止める
+  failed_when: false
+  when: helldef_fw_state.stdout != 'active' and helldef_firewall == 'present'
+
+- name: 動いているか (覚える)
+  ansible.builtin.set_fact:
+    helldef_fw_active: "{{ helldef_fw_state.stdout == 'active' }}"
+
+- name: 止まっている firewalld からは外さない
+  ansible.builtin.debug:
+    msg: firewalld が止まっているので、規則を外さない (動かしてから、もう一度 absent で外す)
+  when: not helldef_fw_active and helldef_firewall == 'absent'
+
+- name: 規則を入れる・外す
+  ansible.builtin.include_tasks: firewalld-apply.yml
+  when: helldef_fw_active or helldef_firewall == 'present'

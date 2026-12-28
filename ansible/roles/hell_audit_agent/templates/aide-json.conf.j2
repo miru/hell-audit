@@ -1,0 +1,7 @@
+# hell-audit の role が置いたもの。手で変えても、次の実行で元に戻る
+# hell-audit-agent が読む形で報告を出す。報告の設定は report_url より前に書く
+report_format=json
+# 増えたファイルと消えたファイルの中身も書く (同じファイルがもう 1 度変わったことに気付くため)
+report_level=added_removed_entries
+report_url=stdout
+@@include {{ hellaudit_aide_existing.config | default('/etc/hell-audit/aide.conf') }}

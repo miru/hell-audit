@@ -1,0 +1,18 @@
+{
+ "baseline": "2026-01-13T22:30:00Z",
+ "items": [],
+ "last": {
+  "at": "2026-01-15T22:30:00Z",
+  "findings": [
+   {
+    "id": "332fb4997e5494cb",
+    "host": "web1",
+    "module": "cve",
+    "code": "cve_update_pending",
+    "severity": "warning",
+    "subject": "libexample1",
+    "message": "libexample1 1.0-1 に、更新で直る CVE が 1 件残っている (1.0-2 で直る): CVE-0000-0001 (EPSS 3%、重い)"
+   }
+  ]
+ }
+}

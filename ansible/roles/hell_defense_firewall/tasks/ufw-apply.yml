@@ -1,0 +1,114 @@
+# ufw.yml から: 規則を入れる・外す
+- name: 今の ufw
+  ansible.builtin.command:
+    argv: [ufw, status]
+  register: helldef_fw_status
+  changed_when: false
+  check_mode: false
+
+- name: 今の規則 (止まっていても出る)
+  ansible.builtin.command:
+    argv: [ufw, show, added]
+  register: helldef_fw_added
+  changed_when: false
+  check_mode: false
+
+- name: 今の既定と記録
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: [/etc/default/ufw, /etc/ufw/ufw.conf]
+  register: helldef_fw_conf
+
+- name: 動いているか
+  ansible.builtin.set_fact:
+    helldef_fw_active: "{{ helldef_fw_status.stdout is search('(?m)^Status: active') }}"
+    helldef_fw_policy: >-
+      {{ ((helldef_fw_conf.results[0].content | b64decode)
+          | regex_search('(?m)^DEFAULT_INPUT_POLICY="?([A-Z]+)', '\1') or ['']) | first }}
+    helldef_fw_loglevel: >-
+      {{ ((helldef_fw_conf.results[1].content | b64decode)
+          | regex_search('(?m)^LOGLEVEL=(\S+)', '\1') or ['']) | first }}
+
+# 止まっている ufw を有効にすると、規則に無い SSH はその場で閉じる
+- name: 有効にしても SSH に入れるか
+  ansible.builtin.assert:
+    that: >-
+      helldef_fw_add | map(attribute='port') | map('string') | select('eq', helldef_firewall_ssh_port | string) | list | length > 0
+      or helldef_fw_added.stdout is search('(?m)^ufw (allow|limit) (.* )?(' ~ helldef_firewall_ssh_port ~ '(/tcp)?|OpenSSH)( |$)')
+    fail_msg: >-
+      ufw は止まっていて、SSH ({{ helldef_firewall_ssh_port }}/tcp) を許す規則が無い。有効にするとすぐに入れなくなるので、
+      helldef_firewall_rules に SSH の規則を書く (確かめないなら helldef_firewall_ssh_port: 0)
+    quiet: true
+  when: not helldef_fw_active and helldef_firewall == 'present' and helldef_firewall_ssh_port | int > 0
+
+- name: 安全装置
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: arm
+  when: not ansible_check_mode
+  vars:
+    guard_name: firewall
+    guard_prepare: |
+      rm -rf /var/lib/hell-defense/rollback/firewall
+      mkdir -m 0700 /var/lib/hell-defense/rollback/firewall
+      cp -a /etc/ufw /var/lib/hell-defense/rollback/firewall/ufw
+      cp -a /etc/default/ufw /var/lib/hell-defense/rollback/firewall/default-ufw
+    guard_script: |
+      {% if helldef_fw_active %}
+      rm -rf /etc/ufw
+      cp -a /var/lib/hell-defense/rollback/firewall/ufw /etc/ufw
+      cp -a /var/lib/hell-defense/rollback/firewall/default-ufw /etc/default/ufw
+      ufw reload
+      {% else %}
+      ufw disable
+      rm -rf /etc/ufw
+      cp -a /var/lib/hell-defense/rollback/firewall/ufw /etc/ufw
+      cp -a /var/lib/hell-defense/rollback/firewall/default-ufw /etc/default/ufw
+      {% endif %}
+
+- name: 入ってくる通信の既定
+  ansible.builtin.command:
+    argv: [ufw, default, "{{ helldef_firewall_default_incoming }}", incoming]
+  when: >-
+    helldef_firewall == 'present' and
+    helldef_fw_policy != {'deny': 'DROP', 'reject': 'REJECT'}[helldef_firewall_default_incoming]
+
+- name: 止めた通信の記録
+  ansible.builtin.command:
+    argv: [ufw, logging, "{{ helldef_firewall_log_ufw }}"]
+  when: helldef_firewall == 'present' and helldef_fw_loglevel != helldef_firewall_log_ufw
+
+- name: 規則を足す
+  ansible.builtin.command:
+    argv: >-
+      {{ ['ufw', 'allow']
+         + (['in', 'on', item.interface] if item.interface is defined else [])
+         + ['proto', item.proto | default('tcp'), 'from', item.from | default('any') | string, 'to', 'any', 'port', item.port | string]
+         + (['comment', item.comment] if item.comment | default('') | length > 0 else []) }}
+  loop: "{{ helldef_fw_add }}"
+  register: helldef_fw_added_now
+  changed_when: helldef_fw_added_now.stdout is search('Rules? (added|updated)')
+
+- name: 規則を外す
+  ansible.builtin.command:
+    argv: >-
+      {{ ['ufw', 'delete', 'allow']
+         + (['in', 'on', item.interface] if item.interface is defined else [])
+         + ['proto', item.proto | default('tcp'), 'from', item.from | default('any') | string, 'to', 'any', 'port', item.port | string] }}
+  loop: "{{ helldef_fw_del }}"
+  register: helldef_fw_deleted_now
+  changed_when: helldef_fw_deleted_now.stdout is search('Rule deleted|Rules updated')
+
+- name: 有効にする
+  ansible.builtin.command:
+    argv: [ufw, --force, enable]
+  when: helldef_firewall == 'present' and not helldef_fw_active
+
+- name: 確かめる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: confirm
+  when: not ansible_check_mode
+  vars:
+    guard_name: firewall
+    guard_check: [ufw, status]

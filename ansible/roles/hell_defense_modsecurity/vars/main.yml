@@ -1,0 +1,24 @@
+# role の中だけで使う値
+
+# CRS を展開するフォルダ (版ごと)
+helldef_modsec_crs_dir: "/etc/hell-defense/modsecurity/crs-{{ helldef_modsecurity_crs_version }}"
+
+# 置くもの。name は安全装置の控えの名前
+helldef_modsec_files:
+  - {name: nginx.conf, dest: "{{ helldef_os.nginx_conf_d }}/hell-defense-modsecurity.conf"}
+  - {name: logrotate, dest: /etc/logrotate.d/hell-defense-modsecurity}
+  - {name: etc, dest: /etc/hell-defense/modsecurity}
+
+# 安全装置の確かめ。引数は確かめの URL。nginx -t が通り、URL が止める応答を返さないこと
+helldef_modsec_check_script: |
+  set -e
+  nginx -t -q
+  [ "$#" -eq 0 ] || systemctl is-active -q nginx.service
+  for url in "$@"; do
+    code=$(curl -sS -o /dev/null --max-time 10 -w '%{http_code}' -- "$url") || code=000
+    case "$code" in
+      {{ helldef_modsecurity_block_status }}|{{ helldef_modsecurity_critical_status }}|000)
+        echo "$url: $code" >&2
+        exit 1 ;;
+    esac
+  done

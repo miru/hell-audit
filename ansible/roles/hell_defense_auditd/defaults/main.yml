@@ -1,0 +1,45 @@
+# auditd の規則と設定、起動オプション audit=1。present: 入れる。absent: 外して、入れる前の設定に戻す。
+# 空 (既定) なら何もしない
+helldef_auditd: ""
+
+# 起動オプション (audit=1 audit_backlog_limit=<数>)。auditd が起動する前のプロセスも記録する。
+# 効くのは次の起動から (role は再起動しない)
+helldef_auditd_boot: true
+helldef_auditd_backlog: 8192
+
+# 規則を固定する (-e 2)。固定すると、規則を変えるにも外すにも再起動が要り、安全装置も規則を戻せない
+helldef_auditd_immutable: false
+
+# auditd.conf に書く値。ログは 50 MB × 20 で順に入れ替え、ディスクが足りなくなったら記録を止める
+# (サーバーは止めない)
+helldef_auditd_conf:
+  log_format: ENRICHED
+  log_group: root
+  max_log_file: 50
+  num_logs: 20
+  max_log_file_action: ROTATE
+  space_left: 2048
+  space_left_action: SYSLOG
+  admin_space_left: 1024
+  admin_space_left_action: SUSPEND
+  disk_full_action: SUSPEND
+  disk_error_action: SUSPEND
+  flush: INCREMENTAL_ASYNC
+  freq: 50
+
+# 書き込みを記録する ~/.ssh。root のほかに、ログインする人のものを書く。例: [/root/.ssh, /home/admin/.ssh]
+helldef_auditd_ssh_dirs: [/root/.ssh]
+
+# 書き込みを network_config で記録するもの。無いパスは飛ばす。
+# 防御の role が置くファイル (/etc/hell-defense、nftables の表のファイル、nginx の印付け) は自動で足す
+helldef_auditd_network_paths:
+  - /etc/ufw/
+  - /etc/firewalld/
+  - /etc/nftables.conf
+  - /etc/sysconfig/nftables.conf
+  - /etc/netplan/
+  - /etc/NetworkManager/system-connections/
+  - /etc/hosts
+
+# 自分で足す規則 (auditctl の書き方で 1 行ずつ)
+helldef_auditd_extra_rules: []

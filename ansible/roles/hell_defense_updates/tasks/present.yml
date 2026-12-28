@@ -1,0 +1,112 @@
+# 自動更新は SSH の接続を変えないので、安全装置 (arm/confirm) を使わない
+- name: 自動更新の道具を入れる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: packages
+  vars:
+    helldef_want: [auto_updates]
+
+# 2 つのタイマーが同じ更新を取り合わないように、別の自動更新が動いていれば止まる
+- name: ほかの自動更新のタイマー
+  ansible.builtin.command:
+    argv: [systemctl, is-enabled, "{{ item }}"]
+  loop: "{{ helldef_os.updates.other_timers }}"
+  register: helldef_updates_others
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: ほかの自動更新が動いていないか
+  ansible.builtin.assert:
+    that: helldef_updates_others.results | selectattr('stdout', 'eq', 'enabled') | list | length == 0
+    fail_msg: >-
+      別の自動更新のタイマーが有効になっている
+      ({{ helldef_updates_others.results | selectattr('stdout', 'eq', 'enabled') | map(attribute='item') | join('、') }})。
+      sudo systemctl disable --now で止めてから入れる
+    quiet: true
+
+- name: 今のタイマーの状態
+  ansible.builtin.command:
+    argv: [systemctl, is-enabled, "{{ helldef_os.updates.timer }}"]
+  register: helldef_updates_timer_now
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# 外すときに戻す状態。最初に入れたときだけ書く
+- name: 入れる前のタイマーの状態を残す
+  ansible.builtin.copy:
+    content: "{{ helldef_updates_timer_now.stdout }}\n"
+    dest: /var/lib/hell-defense/updates-timer-original
+    owner: root
+    group: root
+    mode: "0600"
+    force: false
+
+- name: 自動更新の設定
+  ansible.builtin.template:
+    src: "{{ helldef_os.updates.config_template }}"
+    dest: "{{ helldef_os.updates.config }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: unit に足すフォルダ
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: ["{{ helldef_os.updates.timer }}", "{{ helldef_os.updates.service }}"]
+
+- name: 更新の時刻と、動かし方
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "/etc/systemd/system/{{ item.unit }}.d/hell-defense.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - {src: timer.conf.j2, unit: "{{ helldef_os.updates.timer }}"}
+    - {src: "{{ helldef_os.updates.service_template }}", unit: "{{ helldef_os.updates.service }}"}
+  register: helldef_updates_units
+
+- name: unit の書き方を確かめる
+  ansible.builtin.command:
+    argv: [systemd-analyze, verify, "{{ helldef_os.updates.timer }}", "{{ helldef_os.updates.service }}"]
+  changed_when: false
+  when: not ansible_check_mode
+
+# apt の設定は、後のファイルが上書きする。ほかのファイルに負けていれば、入れたつもりで動かない
+- name: 効いている apt の設定
+  ansible.builtin.command:
+    argv: [apt-config, dump]
+  register: helldef_updates_apt
+  changed_when: false
+  when: ansible_facts.os_family == 'Debian' and not ansible_check_mode
+
+- name: apt の設定が効いているか
+  ansible.builtin.assert:
+    that:
+      - "'APT::Periodic::Enable \"1\";' in helldef_updates_apt.stdout_lines"
+      - "'APT::Periodic::Update-Package-Lists \"always\";' in helldef_updates_apt.stdout_lines"
+      - "'APT::Periodic::Unattended-Upgrade \"always\";' in helldef_updates_apt.stdout_lines"
+      - >-
+        ('Unattended-Upgrade::Automatic-Reboot "' ~ ('true' if helldef_updates_reboot_time | length > 0 else 'false') ~ '";')
+        in helldef_updates_apt.stdout_lines
+    fail_msg: >-
+      /etc/apt/apt.conf.d の、{{ helldef_os.updates.config | basename }} より後ろの名前のファイルが、同じ設定を上書きしている
+    quiet: true
+  when: ansible_facts.os_family == 'Debian' and not ansible_check_mode
+
+# 止まっていて逃した時刻があれば、ここで 1 回動くことがある (パッケージの既定の Persistent=true)
+- name: タイマーを動かす
+  ansible.builtin.systemd:
+    name: "{{ helldef_os.updates.timer }}"
+    enabled: true
+    masked: false
+    # 時刻を変えたときは、起動し直さないと次の時刻に反映されない
+    state: "{{ 'restarted' if helldef_updates_units is changed else 'started' }}"
+    daemon_reload: "{{ helldef_updates_units is changed }}"
+  when: not ansible_check_mode

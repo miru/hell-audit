@@ -1,0 +1,59 @@
+# hell-defense: Web の探査を数えて遮断する。Ansible (hell_defense_webscan) が置く。手で書き換えない。
+# 起動のときに nftables の表 inet hell_webscan を作り直し (/etc/hell-defense/webscan.nft)、
+# 止まるときに表を消す。遮断は起動のたびに、控え (/var/lib/hell-defense-webscan) と journald から入れ直す。
+[Unit]
+Description=hell-defense: count web probes marked by nginx and ban the sources (nft inet hell_webscan)
+# nftables.service の flush ruleset より後に表を作る
+After=nftables.service firewalld.service systemd-journald.service
+# nginx が要求を受け始める前に表を作る。network-pre.target より前にはしない。このサービスは sysinit.target の
+# 後に始まるので、cloud-init が sysinit.target の前にネットワークを待つと、互いに待ち続けて起動が終わらない
+Before=nginx.service
+# 起動に失敗し続けるときは、10 分に 5 回でやめる
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# + は下の制限を受けずに root で動かす (表を作るのと消すのだけ)
+ExecStartPre=+/usr/sbin/nft -f /etc/hell-defense/webscan.nft
+ExecStart=/usr/local/sbin/hell-defense-webscan-ban /etc/hell-defense/webscan.json
+ExecStopPost=-+/usr/sbin/nft delete table inet hell_webscan
+Restart=on-failure
+RestartSec=10s
+
+# root でなく、その場限りのユーザーで動かす。できるのは journald を読むこと (systemd-journal) と、
+# nft の集合に足すこと (CAP_NET_ADMIN) だけ
+DynamicUser=yes
+# 遮断の控え。繰り返す相手の遮断を延ばすのに使う
+StateDirectory=hell-defense-webscan
+StateDirectoryMode=0700
+SupplementaryGroups=systemd-journal
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# ProcSubset=pid は使わない。/proc/sys が見えなくなり、journalctl が boot ID を読めずに終わる
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+IPAddressDeny=any
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

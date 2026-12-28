@@ -1,0 +1,24 @@
+# hell-defense: REQUEST-930〜944 の後、REQUEST-949 (異常スコアの判定) の前に読む。
+# Ansible (hell_defense_modsecurity) が置く。手で書き換えない。
+{% if helldef_modsecurity_critical_status | int > 0 %}
+# 重大な攻撃 (critical 1 つ分以上の点数) は 949110 を待たずに止め、応答 {{ helldef_modsecurity_critical_status }} にする
+# (webscan の印 attack、1 回で遮断)。
+#   tx.rce_score:           REQUEST-932 (OS のコマンドの注入) と REQUEST-944 (Java。Log4Shell など)
+#   tx.lfi_score:           REQUEST-930 (さかのぼり、/etc/passwd などの OS のファイル、.env などのファイル)
+#   tx.rfi_score:           REQUEST-931 (外のファイルの読み込み)
+#   tx.php_injection_score: REQUEST-933 (PHP のコードの注入)
+# SQL の注入、XSS などは 949110 (応答 {{ helldef_modsecurity_block_status }}、webscan の印 waf) に任せる。
+# 見るだけ (DetectionOnly) の間は止めずに、監査ログに残るだけ
+SecRule TX:RCE_SCORE|TX:LFI_SCORE|TX:RFI_SCORE|TX:PHP_INJECTION_SCORE "@ge %{tx.critical_anomaly_score}" \
+    "id:1000200,\
+    phase:2,\
+    deny,\
+    status:{{ helldef_modsecurity_critical_status }},\
+    t:none,\
+    log,\
+    auditlog,\
+    msg:'hell-defense: critical attack (%{MATCHED_VAR_NAME}=%{MATCHED_VAR})',\
+    tag:'hell-defense-critical'"
+{% else %}
+# helldef_modsecurity_critical_status が 0 なので、重大な攻撃も 949110 で止める
+{% endif %}

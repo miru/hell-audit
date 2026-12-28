@@ -1,0 +1,34 @@
+# ホストのファイアウォールに、受け入れの規則を足す。Ubuntu は ufw、RHEL 系は firewalld (helldef_os.host_firewall)。
+# present: 入れて、helldef_firewall_rules を足し、helldef_firewall_remove を外す。
+# absent: helldef_firewall_rules を外す (ファイアウォールは止めない。SSH のポート (helldef_firewall_ssh_port) の規則は残す)。
+# 空 (既定) なら何もしない。サーバーごとに host_vars で書く
+helldef_firewall: ""
+
+# 足す規則。書いていない規則は消さない (今ある規則を全部入れ替えると、書き忘れた SSH などを閉じる)。
+#   port:      22、"8000:8010" (範囲)
+#   proto:     tcp (既定) か udp
+#   from:      送信元。any (既定)、IP アドレスか CIDR
+#   interface: (ufw だけ) 入ってくるインターフェース (tailscale0 など)。firewalld では使えない
+#   comment:   (ufw だけ) 規則に付ける説明
+# 例: - {port: 443}
+#     - {port: 22, from: 100.64.0.0/10, comment: SSH via tailnet}
+helldef_firewall_rules: []
+
+# 外す規則 (元からあった規則など)。同じ形。例: SSH を VPN の側だけにしたあとで、公開の許可 {port: 22} を外す
+helldef_firewall_remove: []
+
+# 入ってくる通信の既定 (規則に無いもの)。deny か reject。ufw だけ
+# (firewalld の区画は、元から規則に無いものを断る。区画の target は変えない)
+helldef_firewall_default_incoming: deny
+
+# ファイアウォールを初めて有効にするとき、このポートの規則が helldef_firewall_rules に無ければ止まる
+# (有効にした瞬間に SSH を閉じないように)。0 で確かめない
+helldef_firewall_ssh_port: "{{ ansible_port | default(22) }}"
+
+# 止めた通信をカーネルのログに残す (blocks モジュールが数え、scanblock が学ぶ)。
+# ufw: off、low、medium、high、full (ufw logging)。firewalld: off、unicast、all など (--set-log-denied)
+helldef_firewall_log_ufw: low
+helldef_firewall_log_firewalld: unicast
+
+# firewalld の区画。空なら既定の区画
+helldef_firewall_zone: ""

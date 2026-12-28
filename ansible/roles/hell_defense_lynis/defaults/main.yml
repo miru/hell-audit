@@ -1,0 +1,26 @@
+# lynis の提案のうち、どのサーバーでも直せるもの。present: 入れる。absent: 外して、入れる前に戻す。
+# 空 (既定) なら何もしない。サーバーごとに host_vars で書く。
+# present のまま、下の項目を false (一覧は []) にすると、その項目だけを元に戻す
+helldef_lynis: ""
+
+# NETW-3200: 使わないネットワークプロトコルのカーネルモジュールを読み込ませない。
+# SCTP などを使うサーバー (電話の設備、クラスタなど) では、使うものを一覧から外す
+helldef_lynis_protocols: [dccp, sctp, rds, tipc]
+
+# SSH-7408: sshd の LogLevel を VERBOSE にする。接続元のポートと、断られた鍵の指紋もログに残る。
+# 鍵を何本も持つ端末からつなぐと、合わない鍵ごとに Failed publickey が出て、logins の失敗の数が増える
+helldef_lynis_ssh_verbose: true
+
+# SSH-7408: sshd のポート転送 (ssh -L、-R、-D) を禁止する。このサーバーを踏み台にする ssh -J と、
+# VS Code の Remote-SSH なども使えなくなるので、既定では切る。エージェント転送は変えない
+helldef_lynis_ssh_no_forwarding: false
+
+# MAIL-8818: postfix の SMTP の応答から、OS とソフトの名前を外す。postfix が無ければ何もしない
+helldef_lynis_mail_banner: true
+
+# FILE-7524: /etc/crontab、/etc/cron.d などのフォルダ、/etc/ssh/sshd_config を、root だけが読めるようにする
+helldef_lynis_permissions: true
+
+# HTTP-6710: nginx の設定のどこにも無いときだけ、ssl_ciphers、ssl_prefer_server_ciphers on、
+# ssl_protocols TLSv1.2 TLSv1.3 を足す。nginx が動いていなければ何もしない
+helldef_lynis_nginx_tls: true

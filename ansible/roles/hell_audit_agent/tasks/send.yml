@@ -1,0 +1,61 @@
+# 報告を送る unit。root でない専用のユーザーで動く
+- name: 送るユーザーのグループ
+  ansible.builtin.group:
+    name: hell-audit
+    system: true
+
+- name: 送るユーザー
+  ansible.builtin.user:
+    name: hell-audit
+    group: hell-audit
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+
+- name: 送る設定のフォルダ
+  ansible.builtin.file:
+    path: /etc/hell-audit
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# 読めるのは root と送るユーザーだけ。LoadCredential= は使わない (docs/ai/DECISIONS.md の D22)
+- name: トークン
+  ansible.builtin.copy:
+    content: "Authorization: Bearer {{ hellaudit_receive_token }}\n"
+    dest: /etc/hell-audit/receive-header
+    owner: root
+    group: hell-audit
+    mode: "0640"
+  no_log: true
+  notify: 送り直す
+
+- name: 受け口の証明書
+  ansible.builtin.copy:
+    src: "{{ hellaudit_receive_ca_src }}"
+    dest: /etc/hell-audit/receive-ca.pem
+    owner: root
+    group: root
+    mode: "0644"
+  when: hellaudit_receive_ca_src | length > 0
+  notify: 送り直す
+
+- name: 送るコマンド
+  ansible.builtin.template:
+    src: hell-audit-send.j2
+    dest: /usr/local/bin/hell-audit-send
+    owner: root
+    group: root
+    mode: "0755"
+  notify: 送り直す
+
+- name: 送る unit
+  ansible.builtin.template:
+    src: hell-audit-send.service.j2
+    dest: /etc/systemd/system/hell-audit-send.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: 送り直す

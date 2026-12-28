@@ -1,0 +1,125 @@
+- name: 値
+  ansible.builtin.set_fact:
+    helldef_sysctl_all: "{{ helldef_sysctl_values | combine(helldef_sysctl_extra) }}"
+
+# 無いキーは書き間違いか、このカーネルに無いもの。黙って飛ばさない
+- name: 今の値
+  ansible.builtin.command:
+    argv: "{{ ['sysctl', '-e', '-n'] + (helldef_sysctl_all.keys() | list) }}"
+  register: helldef_sysctl_now
+  changed_when: false
+  check_mode: false
+
+- name: 全部のキーがあるか
+  ansible.builtin.assert:
+    that: helldef_sysctl_now.stdout_lines | length == helldef_sysctl_all | length
+    fail_msg: このカーネルに無いキーがある ({{ helldef_sysctl_all.keys() | join(' ') }})
+    quiet: true
+
+- name: 今の値を名前と組にする
+  ansible.builtin.set_fact:
+    helldef_sysctl_before: "{{ dict(helldef_sysctl_all.keys() | zip(helldef_sysctl_now.stdout_lines | map('trim'))) }}"
+
+# 外すときに戻す値。最初に入れたときだけ書く (2 回目からは、もう変えた値になっている)
+- name: 入れる前の値を残す
+  ansible.builtin.copy:
+    content: "{{ helldef_sysctl_before | to_nice_json }}\n"
+    dest: /var/lib/hell-defense/sysctl-original.json
+    owner: root
+    group: root
+    mode: "0600"
+    force: false
+
+- name: 前の設定のファイルがあるか
+  ansible.builtin.stat:
+    path: /etc/sysctl.d/90-hell-defense.conf
+  register: helldef_sysctl_prev
+
+# ufw は有効にするときと起動のときに /etc/ufw/sysctl.conf を入れ、log_martians などを 0 に戻す
+- name: ufw の sysctl の設定があるか
+  ansible.builtin.stat:
+    path: /etc/ufw/sysctl.conf
+  register: helldef_sysctl_ufw
+
+- name: 安全装置
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: arm
+  when: not ansible_check_mode
+  vars:
+    guard_name: sysctl
+    guard_prepare: |
+      {% if helldef_sysctl_prev.stat.exists %}
+      install -m 0600 /etc/sysctl.d/90-hell-defense.conf /var/lib/hell-defense/rollback/sysctl.prev
+      {% endif %}
+      {% if helldef_sysctl_ufw.stat.exists %}
+      install -m 0600 /etc/ufw/sysctl.conf /var/lib/hell-defense/rollback/sysctl-ufw.conf
+      {% endif %}
+    # 値は整数だけ (main.yml で確かめた)
+    guard_script: |
+      {% if helldef_sysctl_prev.stat.exists %}
+      cp /var/lib/hell-defense/rollback/sysctl.prev /etc/sysctl.d/90-hell-defense.conf
+      {% else %}
+      rm -f /etc/sysctl.d/90-hell-defense.conf
+      {% endif %}
+      {% if helldef_sysctl_ufw.stat.exists %}
+      cp /var/lib/hell-defense/rollback/sysctl-ufw.conf /etc/ufw/sysctl.conf
+      {% endif %}
+      {% for k, v in helldef_sysctl_before.items() %}
+      sysctl -w '{{ k }}={{ v }}' || echo "{{ k }} は戻せない (再起動で戻る)"
+      {% endfor %}
+
+- name: 設定のファイル
+  ansible.builtin.template:
+    src: 90-hell-defense.conf.j2
+    dest: /etc/sysctl.d/90-hell-defense.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+# ファイルが同じでも、誰かが値を変えていれば書き直す
+- name: 値を入れる
+  ansible.builtin.command:
+    argv: [sysctl, -p, /etc/sysctl.d/90-hell-defense.conf]
+  when: >-
+    not ansible_check_mode and
+    (helldef_sysctl_all | dict2items | map(attribute='value') | map('string') | list)
+    != (helldef_sysctl_before.values() | list)
+
+# 後ろに書いた値が勝つ
+- name: ufw に戻させない
+  ansible.builtin.blockinfile:
+    path: /etc/ufw/sysctl.conf
+    marker: "# {mark} hell-defense sysctl"
+    block: |
+      {% for k, v in helldef_sysctl_all.items() %}
+      {{ k }} = {{ v }}
+      {% endfor %}
+  when: helldef_sysctl_ufw.stat.exists
+
+- name: lynis が入っているか
+  ansible.builtin.stat:
+    path: /etc/lynis
+  register: helldef_sysctl_lynis_dir
+
+- name: lynis の比較から外すもの
+  ansible.builtin.blockinfile:
+    path: /etc/lynis/custom.prf
+    marker: "# {mark} hell-defense sysctl"
+    block: |
+      {% for k in helldef_sysctl_lynis_skip %}
+      skip-test=KRNL-6000:{{ k }}
+      {% endfor %}
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: helldef_sysctl_lynis_dir.stat.exists | default(false)
+
+- name: 確かめる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: confirm
+  when: not ansible_check_mode
+  vars:
+    guard_name: sysctl

@@ -1,0 +1,58 @@
+# 鍵を先に外し、新しい命令を受けないようにしてから止める
+- name: 鍵を外す
+  ansible.builtin.file:
+    path: /home/hell-block/.ssh/authorized_keys
+    state: absent
+
+- name: 入っている unit
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ item }}"
+  loop: [hell-defense-manual.service, hell-defense-manual.socket]
+  register: helldef_manual_unit
+
+- name: 止める (止めると表が消え、手動の遮断が全部外れる)
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    enabled: false
+    state: stopped
+  loop: "{{ helldef_manual_unit.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists and not ansible_check_mode
+
+- name: 表が残っていれば消す
+  ansible.builtin.command:
+    argv: [nft, delete, table, inet, hell_manual]
+  register: helldef_manual_deleted
+  changed_when: helldef_manual_deleted.rc == 0
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: ファイルを消す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/hell-defense-manual.service
+    - /etc/systemd/system/hell-defense-manual.socket
+    - /usr/local/sbin/hell-defense-manual
+    - /var/lib/private/hell-defense-manual
+    - /var/lib/hell-defense-manual
+    - /var/lib/hell-defense/rollback/manual.sh
+    - /home/hell-block
+  register: helldef_manual_removed
+
+- name: systemd に読ませる
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: helldef_manual_removed is changed and not ansible_check_mode
+
+- name: 利用者を消す
+  ansible.builtin.user:
+    name: hell-block
+    state: absent
+
+- name: グループを消す
+  ansible.builtin.group:
+    name: hell-block
+    state: absent

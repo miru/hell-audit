@@ -1,0 +1,44 @@
+# 空 (既定) なら何もしない (meta: end_role は ansible-core 2.18 からなので、when で飛ばす)
+# 名前と拡張子は nginx の正規表現と nft の設定に書くので、決まった文字だけを許す
+- name: 設定を確かめる
+  ansible.builtin.assert:
+    that:
+      - helldef_webscan in ['present', 'absent']
+      - (helldef_webscan_trap + helldef_webscan_apps) | map('string') | reject('match', '^[A-Za-z0-9_][A-Za-z0-9._/-]{0,63}$') | list | length == 0
+      - (helldef_webscan_hidden + helldef_webscan_backup_ext + helldef_webscan_probe_ext + helldef_webscan_probe_dirs) | map('string') | reject('match', '^[A-Za-z0-9_][A-Za-z0-9_-]{0,31}$') | list | length == 0
+      - helldef_webscan_hidden | length > 0 and helldef_webscan_backup_ext | length > 0
+      - (helldef_webscan_ignore_prefixes + helldef_webscan_ignore_query_prefixes + helldef_webscan_notfound_ignore + helldef_webscan_notfound_ignore_prefixes) | map('string') | reject('match', '^/[A-Za-z0-9._/-]*$') | list | length == 0
+      - helldef_webscan_notfound is boolean
+      - helldef_webscan_notfound_well_known | map('string') | reject('match', '^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$') | list | length == 0
+      - (helldef_webscan_bad_status + helldef_webscan_waf_status + helldef_webscan_attack_status) | map('string') | reject('match', '^[1-5][0-9][0-9]$') | list | length == 0
+      - (helldef_webscan_bad_status + helldef_webscan_waf_status + helldef_webscan_attack_status) | map('int') | unique | length
+        == (helldef_webscan_bad_status + helldef_webscan_waf_status + helldef_webscan_attack_status) | length
+      - helldef_webscan_skip_ifaces | map('string') | reject('match', '^[A-Za-z0-9_.*-]{1,15}$') | list | length == 0
+      - helldef_webscan_limits.keys() | sort == ['attack', 'bad', 'probe', 'trap', 'waf']
+      - helldef_webscan_limits.values() | map('string') | reject('match', '^[1-9][0-9]{0,3}$') | list | length == 0
+      - helldef_webscan_slow_limits.keys() | sort == ['bad', 'net', 'notfound', 'probe']
+      - (helldef_webscan_slow_limits.values() | list + [helldef_webscan_notfound_limit]) | map('string') | reject('match', '^[1-9][0-9]{0,3}$') | list | length == 0
+      - helldef_webscan_slow_window | string is match('^[1-9][0-9]{3,5}$') and helldef_webscan_slow_window | int >= 3600 and helldef_webscan_slow_window | int <= 604800
+      - helldef_webscan_ban_rules | difference(['probe_slow', 'bad_slow', 'notfound', 'notfound_slow']) | length == 0
+      - helldef_webscan_window | string is match('^[1-9][0-9]{0,4}$')
+      - helldef_webscan_ban_seconds | int >= 120 and helldef_webscan_ban_seconds | int <= 2592000
+      - helldef_webscan_repeat_ban_days | map('string') | reject('match', '^[1-9][0-9]?$') | list | length == 0
+      - helldef_webscan_repeat_ban_days | length <= 10
+      - helldef_webscan_repeat_ban_days | map('int') | list == helldef_webscan_repeat_ban_days | map('int') | sort
+      - helldef_webscan_repeat_ban_days | map('int') | select('gt', 30) | list | length == 0
+      - helldef_webscan_repeat_ban_days | length == 0 or helldef_webscan_ban_seconds | int <= helldef_webscan_repeat_ban_days | map('int') | min * 86400
+      - helldef_webscan_repeat_forget_days | string is match('^[1-9][0-9]{0,2}$') and helldef_webscan_repeat_forget_days | int <= 365
+      - helldef_webscan_net_sources | string is match('^[0-9]{1,3}$')
+    fail_msg: >-
+      helldef_webscan は present か absent。名前は英数字と . _ / - (拡張子とフォルダは英数字と _ -)、
+      応答コードは 3 桁で重ならないこと、helldef_webscan_limits は probe、trap、bad、waf、attack の回数 (1〜9999)、
+      helldef_webscan_notfound は true か false、helldef_webscan_slow_limits は probe、bad、notfound、net の数 (1〜9999)、
+      helldef_webscan_slow_window は 3600〜604800、helldef_webscan_ban_rules は probe_slow、bad_slow、notfound、notfound_slow から選ぶ、
+      helldef_webscan_ban_seconds は 120〜2592000、
+      helldef_webscan_repeat_ban_days はそれより短くない日数 (30 まで) を短い順に 10 個まで、helldef_webscan_repeat_forget_days は 1〜365
+    quiet: true
+  when: helldef_webscan | length > 0
+
+- name: 入れるか外すか
+  ansible.builtin.include_tasks: "{{ helldef_webscan }}.yml"
+  when: helldef_webscan | length > 0

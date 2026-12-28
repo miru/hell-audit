@@ -1,0 +1,154 @@
+# web1 だけの設定のサンプル (ファイルの名前は、hosts.yml のサーバーの名前)。
+# group_vars と同じ項目を書くと、こちらが使われる。
+#
+# 書き方: "#" のすぐ後ろか、空白 2 つ以上の後ろに文字がある行が設定。"#" を消すと効く。
+# どれも例なので、自分の環境の値に書き換えてから使う。
+
+# ==== 監査 (audited.yml)。説明: docs/guide/deploy_ja.md ====
+
+# ---- 使うモジュール ----
+# group_vars の hellaudit_modules に、項目ごとに重なる。この例では、全体で切った webscan を web1 では使い、
+# docker は web1 だけ切る。ここに hellaudit_modules と書くと、重ならずに全体の設定を丸ごと置き換える
+#hellaudit_host_modules:
+#  webscan: true
+#  docker: false
+
+# ---- 自分でビルドした Rust のプログラム ----
+# {名前: サーバーの上の Cargo.lock の絶対パス}。読むだけで、ビルドはしない
+#hellaudit_cargo_locks:
+#  app1: /srv/app1/Cargo.lock
+
+# ---- 別の道具が使っている AIDE と、Web の探査の遮断を、読むだけで見る ----
+# hellaudit_aide: true とは一緒に使えない。説明: docs/guide/deploy_ja.md
+#hellaudit_aide_existing:
+#  config: /etc/aide/site.conf
+#  database: /var/lib/site-aide/aide.db.gz
+#  accepted: /var/lib/site-aide/accepted.log
+#hellaudit_webscan_unit: /etc/systemd/system/web-ban.service
+
+# ---- hell-mon に送るときのトークン ----
+# hell-mon receive add web1 が出したもの (hellmon_ingest_ で始まる)。平文では書かない。次のコマンドの出力を、下の行と置き換える
+# $ ansible-vault encrypt_string --stdin-name hellaudit_receive_token
+# 入れるときは ansible-playbook に --ask-vault-pass を付ける
+#hellaudit_receive_token: "ansible-vault で暗号化したもの"
+
+# ==== 防御 (defense.yml)。説明: docs/guide/defense_ja.md ====
+# present で入れ、absent で外す。書かなければ何もしない。
+# ここに無い項目と既定値は roles/hell_defense_*/defaults/main.yml
+
+# ---- カーネルの設定の強化 ----
+#helldef_sysctl: present
+
+# ---- auditd の規則 ----
+#helldef_auditd: present
+#helldef_auditd_ssh_dirs: [/root/.ssh, /home/admin/.ssh]
+
+# ---- ファイアウォール (ufw、firewalld) に規則を足す ----
+# SSH のポートを書き忘れない。書いていない規則は消さない
+#helldef_firewall: present
+#helldef_firewall_rules:
+#  - {port: 22}
+#  - {port: 80}
+#  - {port: 443}
+
+# ---- 決めた相手の遮断 ----
+#helldef_scanblock: present
+#helldef_scanblock_list: [198.51.100.0/24]
+
+# ---- 国ごとの遮断 ----
+# ISO 3166-1 の 2 文字。出る向きも止まる
+#helldef_geoblock: present
+#helldef_geoblock_countries: [XX]
+
+# ---- ポートの走査の遮断 ----
+# 公開しているポートを書く (書いていないと、ふつうの接続も走査に数える)
+#helldef_portscan: present
+#helldef_portscan_open_tcp: [80, 443]
+# 繰り返す相手の、2 回目、3 回目からの遮断の日数 (最長 30)。[] なら延ばさず、いつも 24 時間
+#helldef_portscan_repeat_ban_days: [7, 30]
+
+# ---- 手動の遮断と解除 (hell-mon の画面から、押したときだけ SSH で命じる) ----
+# hell-mon のマシンで作った、このためだけの鍵の公開鍵と、そのマシンのアドレスを書く
+#helldef_manual: present
+#helldef_manual_key: "ssh-ed25519 AAAA... hell-mon-manual-block"
+#helldef_manual_from: [100.64.0.1]
+
+# ---- Web の探査の遮断 (nginx が要る) ----
+# trap は 1 回で遮断する名前。このサーバーで使っていないものだけを書く
+#helldef_webscan: present
+#helldef_webscan_trap: [phpmyadmin, vendor/phpunit]
+# 繰り返す相手の、2 回目、3 回目からの遮断の日数 (最長 30)。[] なら延ばさず、いつも 24 時間
+#helldef_webscan_repeat_ban_days: [7, 30]
+# クエリに URL や検索の語が入るアプリのパスの先頭。クエリを見ず、利用者を遮断しない (パスの探査には印が付く)
+#helldef_webscan_ignore_query_prefixes: [/app/]
+# 利用者のいるアプリのパスの先頭。404 の弱い印だけを付けない (危険な形の印は付く)
+#helldef_webscan_notfound_ignore_prefixes: [/app/]
+# 長い時間と 404 の規則のうち、遮断に使うもの。既定は probe_slow だけで、ほかは記録だけ。
+# notfound などは、手引きの「記録だけの規則を、遮断に使うかの決め方」のとおりに見てから足す
+#helldef_webscan_ban_rules: [probe_slow]
+
+# ---- WAF: ModSecurity と OWASP CRS (ディストリビューションの nginx が要る) ----
+# CRS のアーカイブは、先に配布元に置く (group_vars の「防御に共通の設定」)
+#helldef_modsecurity: present
+# DetectionOnly: 見るだけで、記録を残す (既定)。On: 止める。
+# 初めは DetectionOnly で 1 週間ほど動かし、誤検知を下の除外に書いてから On にする。
+# 記録は、サーバーの /var/log/modsecurity/audit.json (root だけが読める) と、監査の modsecurity の所見
+#helldef_modsecurity_engine: DetectionOnly
+# 検査の厳しさ 1〜4 (既定)。上げるほど誤検知が増える
+#helldef_modsecurity_paranoia: 1
+# 要求の本文の上限 (バイト)。超えると断る。既定は 13107200 (約 13 MB)。
+# ファイルを受けるサイトでは、受ける大きさより大きくし、nginx の client_max_body_size も合わせる (例は 100 MB)
+#helldef_modsecurity_body_limit: 104857600
+# ファイルを除いた本文の上限 (既定)。大きな JSON やフォームを受けるなら上げる
+#helldef_modsecurity_body_nofiles_limit: 131072
+# 検査の負荷が大きい要求を断る (libmodsecurity が 3.0.19 より古い間)。DetectionOnly でも断る。既定は断らない。
+# 説明は docs/guide/defense_ja.md の「検査の負荷が大きい要求を断る」。
+# Cookie の数の上限、multipart (ファイルを送るフォーム)、JSON と、JSON を受けるパス
+#helldef_modsecurity_max_cookies: 100
+#helldef_modsecurity_deny_multipart: true
+#helldef_modsecurity_deny_json: true
+#helldef_modsecurity_json_paths: [/api/]
+# 誤検知の除外 (例)。ModSecurity の書き方で 1 行に 1 つ。id は 1000101〜1000199 で、重ならないようにする。
+# 全体を切らず、「このパスだけ、このルールだけ」に絞る。ルールの番号は audit.json の ruleId
+#helldef_modsecurity_exclusions:
+#  - SecRule REQUEST_FILENAME "@beginsWith /editor/" "id:1000110,phase:1,pass,t:none,nolog,ctl:ruleRemoveById=932235"
+# 決めた送信元からの要求だけ検査しない例。chain でつなぐ 2 行を、この順で続けて書く。
+# 外した分の守りは、nginx の接続元の制限とアプリの認証だけになるので、両方があるパスでだけ使う
+#  - SecRule REQUEST_FILENAME "@streq /mcp" "id:1000111,phase:1,pass,t:none,nolog,chain"
+#  - SecRule REMOTE_ADDR "@ipMatch 198.51.100.0/24" "t:none,ctl:ruleEngine=Off"
+# 新しい攻撃への臨時のルール (例)。id は 1000300〜1000399。直った版を入れたら消す
+#helldef_modsecurity_emergency_rules:
+#  - SecRule REQUEST_HEADERS:User-Agent "@rx (?i)example-poc" "id:1000300,phase:1,deny,status:444,t:none,log,auditlog,msg:'hell-defense emergency'"
+# 止めたときの応答 (既定)。406: 攻撃らしさの点数の合計で止めたとき。444: 重大な攻撃 (応答を返さずに切る)。
+# webscan も入れると、406 は 10 分に 3 回、444 は 1 回で送信元を遮断する (1 回目は 24 時間)
+#helldef_modsecurity_block_status: 406
+#helldef_modsecurity_critical_status: 444
+# サイトの nginx の設定が自分で return 444 を使っていて、webscan も入れるなら、巻き込まないように次も外す
+# (重大な攻撃は止めるが、1 回では遮断しなくなる)
+#helldef_webscan_attack_status: []
+# 入れたあとに、サーバーの中から取りに行く URL (例)。止める応答が返れば、自動で元に戻す。? は書けない
+#helldef_modsecurity_check_urls: ["http://127.0.0.1/"]
+
+# ---- バックアップ (restic) ----
+# 保管先とパスワードは、トークンと同じように ansible-vault で暗号化して書く。
+# パスワードをなくすと戻せないので、パスワードの管理の道具にも残す
+#helldef_backup: present
+#helldef_backup_repository: "ansible-vault で暗号化したもの"
+#helldef_backup_password: "ansible-vault で暗号化したもの"
+
+# ---- パッケージの自動更新の時刻 ----
+# サーバーの時計の地域で読む。引用符を付けて書く。監査の収集 (既定 05:00) より前に 1 回あるとよい
+#helldef_updates: present
+#helldef_updates_times: ["04:30", "12:00"]
+# security: セキュリティの更新だけ (既定)。all: ふつうの更新も
+#helldef_updates_scope: all
+# 再起動が要る更新のあと、再起動する時刻 (ログイン中でも)。書かなければ再起動しない。更新から 30 分以上あとにする
+#helldef_updates_reboot_time: "12:30"
+# Ubuntu だけ: ほかの配布元も対象にする
+#helldef_updates_origins: ["origin=Tailscale,codename=${distro_codename}"]
+
+# ---- lynis の提案を直す ----
+# 項目は roles/hell_defense_lynis/defaults/main.yml。どれも、切ると元に戻る
+#helldef_lynis: present
+# SSH のポート転送も禁止する。このサーバーを踏み台にする ssh -J なども使えなくなる
+#helldef_lynis_ssh_no_forwarding: true

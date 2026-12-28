@@ -1,0 +1,266 @@
+{
+ "schema": 1,
+ "agent_version": "0.2.0",
+ "hostname": "db1",
+ "os": {
+  "id": "rocky",
+  "version_id": "9.7",
+  "pretty_name": "Rocky Linux 9",
+  "family": "rhel"
+ },
+ "generated_at": "2026-01-14T21:15:00Z",
+ "modules": {
+  "access": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "aide": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "apparmor": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "auditd": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "blocks": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "cargo": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "certs": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "configs": {
+   "version": 2,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "docker": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "exposure": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "firewall": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "host": {
+   "version": 1,
+   "duration_ms": 1,
+   "status": "ok",
+   "facts": {
+    "data": {
+     "kernel": "6.0.0-example",
+     "uptime_seconds": 1814400,
+     "load": [
+      0.1,
+      0.1,
+      0.1
+     ],
+     "memory": {
+      "total_mb": 4096,
+      "available_mb": 2458,
+      "available_pct": 60.0,
+      "swap_total_mb": 1024,
+      "swap_used_pct": 1.0
+     },
+     "filesystems": [
+      {
+       "mount": "/",
+       "fs_type": "ext4",
+       "size_mb": 40960,
+       "used_pct": 41,
+       "inode_used_pct": 9
+      },
+      {
+       "mount": "/var",
+       "fs_type": "ext4",
+       "size_mb": 20480,
+       "used_pct": 52,
+       "inode_used_pct": 12
+      }
+     ]
+    },
+    "metrics": {
+     "root_disk_pct": 41
+    }
+   }
+  },
+  "integrity": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "kernel": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "logins": {
+   "version": 1,
+   "duration_ms": 1,
+   "status": "ok",
+   "facts": {
+    "data": {
+     "accepted": [
+      {
+       "user": "alice",
+       "source": "192.0.2.10",
+       "method": "publickey",
+       "count": 2
+      }
+     ],
+     "failed": 0,
+     "invalid_users": 0,
+     "failed_sources": {},
+     "sudo": {
+      "alice": 4
+     }
+    },
+    "metrics": {
+     "ssh_failed": 0
+    }
+   }
+  },
+  "lynis": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "modsecurity": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "nftables": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "nginx": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "packages": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "ports": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "pro": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "services": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "sshd": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "tailscale": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "time": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  },
+  "updates": {
+   "version": 2,
+   "duration_ms": 1,
+   "status": "ok",
+   "facts": {
+    "data": {
+     "manager": "dnf",
+     "packages": [
+      {
+       "name": "example-libs.x86_64",
+       "from": "1.0-1",
+       "to": "1.0-2",
+       "security": true
+      }
+     ],
+     "held": [],
+     "security_known": true,
+     "reboot_required": false,
+     "metadata_age_hours": 3.0,
+     "restart": {
+      "services": [],
+      "kernel": null,
+      "microcode": false,
+      "containers": 0
+     },
+     "without_source": [],
+     "activity": {}
+    },
+    "metrics": {
+     "updates": 1,
+     "security_updates": 1
+    }
+   }
+  },
+  "webscan": {
+   "version": 1,
+   "duration_ms": 0,
+   "status": "skipped",
+   "reason": "見本では使わない"
+  }
+ }
+}

@@ -1,0 +1,100 @@
+# aide-common (Ubuntu) は、システム全体を見る別の設定とタイマーを入れるので、入れない
+- name: AIDE (Ubuntu)
+  ansible.builtin.apt:
+    name: aide
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+  when: ansible_facts.os_family == 'Debian'
+
+- name: AIDE (RHEL 系)
+  ansible.builtin.dnf:
+    name: aide
+  when: ansible_facts.os_family == 'RedHat'
+
+# AIDE はリンクの先を見ない。リンクや打ち間違いのまま動かすと、何も見ていないのに「差分なし」になる
+- name: 見るフォルダを調べる
+  ansible.builtin.command:
+    argv: [realpath, -e, --, "{{ item }}"]
+  loop: "{{ hellaudit_aide_paths }}"
+  register: hellaudit_aide_real
+  changed_when: false
+  failed_when: hellaudit_aide_real.rc == 0 and hellaudit_aide_real.stdout != item | regex_replace('/+$', '')
+  check_mode: false
+
+- name: 無いフォルダを知らせる
+  ansible.builtin.debug:
+    msg: "{{ item.item }} は無い。できたときに、増えたものとして知らせる"
+  loop: "{{ hellaudit_aide_real.results | selectattr('rc', 'ne', 0) }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: AIDE の設定と基準を置くフォルダ
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/hell-audit, mode: "0755"}
+    - {path: /var/lib/hell-audit/aide, mode: "0700"}
+
+- name: 基準を作り直すコマンド
+  ansible.builtin.template:
+    src: hell-audit-aide-accept.j2
+    dest: /usr/local/sbin/hell-audit-aide-accept
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: AIDE の設定
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/hell-audit/{{ item }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - aide.conf
+    - aide-json.conf
+  notify: 1 回集める
+
+# JSON の報告は AIDE 0.18 から。古ければここで止まる
+- name: AIDE の設定を確かめる
+  ansible.builtin.command:
+    argv: [aide, --config, /etc/hell-audit/aide-json.conf, --config-check]
+  changed_when: false
+  when: not ansible_check_mode
+
+# 別の道具の基準を読むだけの設定から変えたとき、その基準を自分のものにしない (リンクだけを消す)
+- name: 別の道具の基準へのリンクを調べる
+  ansible.builtin.stat:
+    path: "/var/lib/hell-audit/aide/{{ item }}"
+  loop: [aide.db.gz, accepted.log]
+  register: hellaudit_aide_links
+
+- name: 別の道具の基準へのリンクを消す
+  ansible.builtin.file:
+    path: "{{ item.stat.path }}"
+    state: absent
+  loop: "{{ hellaudit_aide_links.results | selectattr('stat.exists') | selectattr('stat.islnk') }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+# ほかのファイルを全部置いたあとで作る。すでにある基準は、role では変えない
+- name: 最初の基準を作る
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      umask 077
+      cd /var/lib/hell-audit/aide
+      timeout 30m aide --config /etc/hell-audit/aide.conf --init >/dev/null || {
+        echo "基準を作れない。30 分で終わらないときは、大きなファイルを hellaudit_aide_excludes に足す" >&2
+        exit 1
+      }
+      printf '%s\troot\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        "$(sha256sum aide.db.new.gz | cut -d' ' -f1)" '最初の基準 (role が作った)' >>accepted.log
+      mv aide.db.new.gz aide.db.gz
+    creates: /var/lib/hell-audit/aide/aide.db.gz
+  when: not ansible_check_mode

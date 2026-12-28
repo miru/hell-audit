@@ -1,0 +1,108 @@
+#!/usr/bin/python3 -I
+"""hell-defense: 国ごとのアドレスの範囲を、地域インターネットレジストリ (RIR) の公開の統計から作る (geoblock)。
+
+    hell-defense-geoblock-fetch --state /var/lib/hell-defense-geoblock --country CN --country RU \\
+        --source https://ftp.apnic.net/stats/apnic/delegated-apnic-extended-latest ...
+
+root でないサービス (DynamicUser) で動き、--state に v4.txt と v6.txt (1 行に 1 つの CIDR) だけを書く。
+1 つでも取れない、読めない統計があれば、何も書かずに止まる (前の一覧が残る)。
+確かめて受け入れ、読み込むのは root の hell-defense-blocklist (減り方の上限もそちらで見る)。
+国はアドレスの割り当ての国で、使っている場所とは一部ずれる。
+"""
+import argparse, ipaddress, os, re, sys, tempfile, time, urllib.request
+
+MAX_BYTES = 64 * 1024 * 1024
+CC = re.compile(r"^[A-Z]{2}$")
+
+
+class HttpsOnly(urllib.request.HTTPRedirectHandler):
+    """暗号化していない先へは、転送されても付いていかない (途中で一覧を書き換えられないように)"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise ValueError("https でない先へ転送された")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(url):
+    if not url.startswith("https://"):
+        raise ValueError("https でない")
+    req = urllib.request.Request(url, headers={"User-Agent": "hell-defense-geoblock/1"})
+    with urllib.request.build_opener(HttpsOnly).open(req, timeout=120) as r:
+        data = r.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError(f"{MAX_BYTES} バイトより大きい")
+    return data.decode("ascii", errors="replace")
+
+
+def parse(text, countries, v4, v6):
+    rows = 0
+    for line in text.splitlines():
+        f = line.split("|")
+        if len(f) < 7 or line.startswith("#"):
+            continue
+        if f[1] not in countries or f[6] not in ("allocated", "assigned"):
+            continue
+        if f[2] == "ipv4":
+            start = ipaddress.IPv4Address(f[3])
+            size = int(f[4])
+            if not 0 < size <= 2**24:
+                raise ValueError(f"大きさが変: {f[4]}")
+            v4.extend(ipaddress.summarize_address_range(start, start + size - 1))
+            rows += 1
+        elif f[2] == "ipv6":
+            net = ipaddress.IPv6Network(f"{f[3]}/{int(f[4])}")
+            if net.prefixlen < 12:
+                raise ValueError(f"範囲が広すぎる: {net}")
+            v6.append(net)
+            rows += 1
+    return rows
+
+
+def write(state, name, nets):
+    fd, tmp = tempfile.mkstemp(dir=state, prefix=f".{name}.")
+    with os.fdopen(fd, "w") as fh:
+        fh.writelines(f"{n}\n" for n in nets)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, os.path.join(state, name))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--state", required=True)
+    p.add_argument("--country", action="append", required=True)
+    p.add_argument("--source", action="append", required=True)
+    a = p.parse_args()
+    countries = set(a.country)
+    if not all(CC.match(c) for c in countries):
+        sys.exit("国は 2 文字の大文字 (ISO 3166-1)")
+    v4, v6 = [], []
+    for url in a.source:
+        # 取り先がときどき接続を切るので、3 回まで試す (読めない中身は試し直さない)
+        for attempt in range(3):
+            try:
+                text = fetch(url)
+                break
+            except OSError as e:
+                if attempt == 2:
+                    sys.exit(f"[geoblock fetch] 取れなかったので、前の一覧のまま: {url}: {type(e).__name__}: {str(e)[:200]}")
+                print(f"[geoblock fetch] {url}: {type(e).__name__}。30 秒後に試し直す", flush=True)
+                time.sleep(30)
+            except ValueError as e:
+                sys.exit(f"[geoblock fetch] 前の一覧のまま: {url}: {e}")
+        try:
+            rows = parse(text, countries, v4, v6)
+        except Exception as e:  # noqa: BLE001 読めない統計は、書かずに止まる
+            sys.exit(f"[geoblock fetch] 読めなかったので、前の一覧のまま: {url}: {type(e).__name__}: {str(e)[:200]}")
+        print(f"[geoblock fetch] {url}: {rows} 件", flush=True)
+    v4 = list(ipaddress.collapse_addresses(v4))
+    v6 = list(ipaddress.collapse_addresses(v6))
+    if not v4 and not v6:
+        sys.exit("[geoblock fetch] 対象の国の範囲が 1 つも無い。前の一覧のまま")
+    write(a.state, "v4.txt", v4)
+    write(a.state, "v6.txt", v6)
+    print(f"[geoblock fetch] {' '.join(sorted(countries))}: IPv4 {len(v4)} 件、IPv6 {len(v6)} 件", flush=True)
+
+
+if __name__ == "__main__":
+    main()

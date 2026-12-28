@@ -1,0 +1,9 @@
+# hell_defense_backup の role が置いたもの (helldef_backup_exclude と helldef_backup_exclude_extra)。
+# restic の --exclude-file の書き方。CACHEDIR.TAG のあるフォルダも外す (--exclude-caches)
+{% for p in helldef_backup_exclude + helldef_backup_exclude_extra %}
+{{ p }}
+{% endfor %}
+{% if helldef_backup_local_repository | length > 0 %}
+# 保管先 (このサーバーの中のフォルダ) を、それ自身に入れない
+{{ helldef_backup_local_repository }}
+{% endif %}

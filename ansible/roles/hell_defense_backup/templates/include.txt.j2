@@ -1,0 +1,6 @@
+# hell_defense_backup の role が置いたもの (helldef_backup_include と helldef_backup_include_extra)。
+# 1 行に 1 つ、絶対パス。無いパスは飛ばす。入っているパッケージの一覧
+# (/var/backups/hell-defense-packages) は、ここに無くても必ず入れる
+{% for p in helldef_backup_include + helldef_backup_include_extra %}
+{{ p }}
+{% endfor %}

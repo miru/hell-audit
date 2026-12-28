@@ -1,0 +1,61 @@
+# RHEL 系 (Rocky Linux、AlmaLinux など) の値。防御の role は、この名前だけを使う (D46)
+helldef_os:
+  family: RedHat
+  packages:
+    auditd: [audit]
+    nftables: [nftables]
+    # ufw は EPEL にあるが、RHEL 系のふつうのファイアウォールは firewalld なので、そちらを使う
+    ufw: []
+    firewalld: [firewalld]
+    nginx: [nginx]
+    # EPEL の nginx-mod-modsecurity (libmodsecurity 3)。標準の nginx 向けに作られている
+    modsecurity: [nginx-mod-modsecurity]
+    restic: [restic]
+    auto_updates: [dnf-automatic]
+    # SELinux の型を付ける semanage
+    selinux_tools: [policycoreutils-python-utils]
+  # EPEL にしか無い部品。EPEL が無効なら、helldef_epel: true のときだけ role が有効にする
+  epel: [modsecurity, restic]
+  host_firewall: firewalld
+  # ホストのファイアウォールが、止めた通信をカーネルのログに残すときの接頭辞 (scanblock が学ぶ)。
+  # firewalld の LogDenied は filter_IN_<区画>_REJECT: などを付ける
+  block_log_prefixes: ["filter_IN_"]
+  # 起動オプションの変え方: grubby で全部のカーネルに
+  kernel_args: grubby
+  package_lists:
+    - {name: rpm-packages.txt, argv: [rpm, -qa, --qf, "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n"]}
+    - {name: dnf-userinstalled.txt, argv: [dnf, -C, -q, repoquery, --userinstalled]}
+  web_user: nginx
+  sshd_session: /usr/libexec/openssh/sshd-session
+  nginx_conf_d: /etc/nginx/conf.d
+  nginx_modules: /usr/lib64/nginx/modules
+  unicode_mapping: /etc/nginx/unicode.mapping
+  # ModSecurity の nginx のモジュールを読み込む設定 (パッケージが置き、nginx.conf が読む)
+  modsecurity_module_conf: /usr/share/nginx/modules/mod-modsecurity.conf
+  # ModSecurity の監査ログのフォルダに付ける SELinux の型。nginx (httpd_t) は var_log_t に書けない
+  modsecurity_log_selinux_type: httpd_log_t
+  # パッケージの自動更新 (helldef_updates)。config はこの role だけのファイルで、/etc/dnf/automatic.conf は変えない
+  updates:
+    timer: dnf-automatic.timer
+    service: dnf-automatic.service
+    other_timers: [dnf-automatic-install.timer, dnf-automatic-download.timer, dnf-automatic-notifyonly.timer]
+    config: /etc/hell-defense/dnf-automatic.conf
+    config_template: dnf-automatic.conf.j2
+    service_template: dnf-service.conf.j2
+  # sshd のサービスと、sshd -t が要るフォルダ (helldef_lynis)。この OS では要らない
+  ssh: {service: sshd.service, run_dir: ""}
+  # nginx の TLS 1.2 の暗号 (helldef_lynis)。OS 全体の暗号の方針 (crypto-policies) に従う
+  nginx_ciphers: "PROFILE=SYSTEM"
+  # root だけが読めればよい設定 (helldef_lynis)。この OS の crontab と at は root で動く
+  private_files:
+    - /etc/crontab
+    - /etc/cron.d
+    - /etc/cron.hourly
+    - /etc/cron.daily
+    - /etc/cron.weekly
+    - /etc/cron.monthly
+    - /etc/ssh/sshd_config
+    - /etc/cron.allow
+    - /etc/cron.deny
+    - /etc/at.allow
+    - /etc/at.deny

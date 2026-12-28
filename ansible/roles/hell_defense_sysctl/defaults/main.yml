@@ -1,0 +1,36 @@
+# カーネルの設定 (sysctl) の強化。present: 入れる。absent: 外して、入れる前の値に戻す。
+# 空 (既定) なら何もしない。サーバーごとに host_vars で書く
+helldef_sysctl: ""
+
+# 入れる値。lynis の KRNL-6000 の提案のうち、どのサーバーでも困らないもの
+helldef_sysctl_values:
+  # 他人の FIFO への書き込みを、誰でも書けて sticky bit の付いたフォルダ (/tmp など) では止める
+  fs.protected_fifos: 2
+  # カーネルのアドレス (/proc/kallsyms など) を root にも見せない。perf で関数名が出なくなる
+  kernel.kptr_restrict: 2
+  # root 以外の BPF を止める。1 は再起動まで戻せない
+  kernel.unprivileged_bpf_disabled: 1
+  # BPF の JIT に、JIT スプレーへの対策を入れる
+  net.core.bpf_jit_harden: 2
+  # Magic SysRq を止める。固まったときは、事業者の管理画面などで再起動する
+  kernel.sysrq: 0
+  # SYN フラッドで待ち行列があふれても、正しい相手の接続を受ける。カーネルの既定も 1 だが、切られていれば戻す
+  net.ipv4.tcp_syncookies: 1
+  # ICMP のリダイレクトを送らない
+  net.ipv4.conf.all.send_redirects: 0
+  net.ipv4.conf.default.send_redirects: 0
+  # 送信元がありえないパケット (martian) をカーネルのログに出す
+  net.ipv4.conf.all.log_martians: 1
+  net.ipv4.conf.default.log_martians: 1
+
+# サーバーごとに足す値。転送 (VPN の出口、Docker を外したあとも転送が要るとき) などは、ここに書く。
+# 例: {net.ipv4.ip_forward: 1, net.ipv6.conf.all.forwarding: 1}
+helldef_sysctl_extra: {}
+
+# 既定では入れず、lynis の KRNL-6000 の比較から外すもの (/etc/lynis/custom.prf)。
+# 転送と rp_filter は VPN の出口やコンテナが使い、modules_disabled は nftables などが動かなくなる。
+# kexec_load_disabled は kdump が使う
+helldef_sysctl_lynis_skip:
+  - net.ipv4.conf.all.forwarding
+  - net.ipv4.conf.all.rp_filter
+  - kernel.modules_disabled

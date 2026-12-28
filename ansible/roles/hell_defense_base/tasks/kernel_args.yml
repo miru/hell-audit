@@ -1,0 +1,94 @@
+# カーネルの起動オプションを足すか外す。効くのは次の起動から (再起動はしない)。
+#   helldef_kargs_name:  名前 (英小文字。Ubuntu のファイル名に使う)
+#   helldef_kargs:       ["audit=1", "audit_backlog_limit=8192"] のような key=value のリスト
+#   helldef_kargs_state: present か absent
+- name: 起動オプションの書き方を確かめる
+  ansible.builtin.assert:
+    that:
+      - helldef_kargs_name is match('^[a-z0-9-]+$')
+      - helldef_kargs | reject('match', '^[a-z0-9_.]+=[A-Za-z0-9_.,:-]+$') | list | length == 0
+    quiet: true
+
+# Ubuntu: /etc/default/grub.d に置き、update-grub で grub.cfg を作り直す
+- name: 起動オプション (grub.d)
+  when: helldef_os.kernel_args == 'grub_d'
+  block:
+    - name: grub.d のファイル
+      ansible.builtin.copy:
+        content: |
+          # hell-defense: カーネルの起動オプション ({{ helldef_kargs_name }})。Ansible が置く
+          GRUB_CMDLINE_LINUX="${GRUB_CMDLINE_LINUX} {{ helldef_kargs | join(' ') }}"
+        dest: "/etc/default/grub.d/90-hell-defense-{{ helldef_kargs_name }}.cfg"
+        owner: root
+        group: root
+        mode: "0644"
+      when: helldef_kargs_state == 'present'
+      register: helldef_kargs_file
+
+    - name: grub.d のファイルを外す
+      ansible.builtin.file:
+        path: "/etc/default/grub.d/90-hell-defense-{{ helldef_kargs_name }}.cfg"
+        state: absent
+      when: helldef_kargs_state == 'absent'
+      register: helldef_kargs_removed
+
+    - name: grub.cfg を作り直す
+      ansible.builtin.command:
+        argv: [update-grub]
+      when: >-
+        not ansible_check_mode and
+        (helldef_kargs_file is changed or helldef_kargs_removed is changed)
+
+# RHEL 系: grubby で、入っている全部のカーネルに
+- name: 起動オプション (grubby)
+  when: helldef_os.kernel_args == 'grubby'
+  block:
+    - name: 今の起動オプション
+      ansible.builtin.command:
+        argv: [grubby, --info=ALL]
+      register: helldef_kargs_info
+      changed_when: false
+      check_mode: false
+
+    # args="ro … audit=1" を語に分け、全部のカーネルに全部の語があるか、1 つでも残っているかを見る
+    - name: 起動オプションの過不足
+      ansible.builtin.set_fact:
+        helldef_kargs_missing: >-
+          {% set ns = namespace(missing=false) -%}
+          {% for e in helldef_kargs_info.stdout_lines | select('match', '^args=') -%}
+          {% set words = e[5:] | trim('"') | split -%}
+          {% for a in helldef_kargs -%}
+          {% if a not in words %}{% set ns.missing = true %}{% endif -%}
+          {% endfor -%}
+          {% endfor -%}
+          {{ ns.missing }}
+        helldef_kargs_left: >-
+          {% set ns = namespace(left=false) -%}
+          {% for e in helldef_kargs_info.stdout_lines | select('match', '^args=') -%}
+          {% for a in helldef_kargs if a in (e[5:] | trim('"') | split) %}{% set ns.left = true %}{% endfor -%}
+          {% endfor -%}
+          {{ ns.left }}
+
+    - name: 全部のカーネルに足す
+      ansible.builtin.command:
+        argv: [grubby, --update-kernel=ALL, "--args={{ helldef_kargs | join(' ') }}"]
+      when: helldef_kargs_state == 'present' and helldef_kargs_missing | bool
+
+    - name: 全部のカーネルから外す
+      ansible.builtin.command:
+        argv: [grubby, --update-kernel=ALL, "--remove-args={{ helldef_kargs | join(' ') }}"]
+      when: helldef_kargs_state == 'absent' and helldef_kargs_left | bool
+
+- name: 動いているカーネルの起動オプション
+  ansible.builtin.slurp:
+    src: /proc/cmdline
+  register: helldef_kargs_now
+
+- name: 再起動が要るか
+  ansible.builtin.debug:
+    msg: >-
+      起動オプション ({{ helldef_kargs | join(' ') }}) は、次の起動から
+      {{ '効く' if helldef_kargs_state == 'present' else '外れる' }}。都合のよいときに再起動する
+  when: >-
+    (helldef_kargs_now.content | b64decode | split | intersect(helldef_kargs) | length
+     == helldef_kargs | length) != (helldef_kargs_state == 'present')

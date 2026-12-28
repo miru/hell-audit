@@ -1,0 +1,39 @@
+- name: 入っている unit を調べる
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ item }}"
+  loop:
+    - hell-audit-collect.timer
+    - hell-audit-collect.service
+  register: hellaudit_installed
+
+- name: 止める
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    state: stopped
+    enabled: "{{ false if item.item is search('timer$') else omit }}"
+  loop: "{{ hellaudit_installed.results | selectattr('stat.exists') }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: 送る部分を外す
+  ansible.builtin.include_tasks: send-absent.yml
+
+- name: AIDE を外す
+  ansible.builtin.include_tasks: aide-absent.yml
+
+- name: 消す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/hell-audit-collect.timer
+    - /etc/systemd/system/hell-audit-collect.service
+    - /usr/local/bin/hell-audit-agent
+    - /etc/hell-audit
+    - /var/lib/hell-audit
+  register: hellaudit_removed
+
+- name: systemd に読み直させる
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: hellaudit_removed is changed and not ansible_check_mode

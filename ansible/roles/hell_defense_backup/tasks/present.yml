@@ -1,0 +1,112 @@
+# バックアップは SSH の接続を変えないので、安全装置 (arm/confirm) を使わない
+- name: restic を入れる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: packages
+  vars:
+    helldef_want: [restic]
+
+# 保管先がこのサーバーの中のフォルダなら、サービスから書けるようにする
+- name: 保管先の種類
+  ansible.builtin.set_fact:
+    helldef_backup_local_repository: >-
+      {{ helldef_backup_repository | regex_replace('^local:', '')
+         if helldef_backup_repository is match('^(local:)?/') else '' }}
+
+- name: 設定、キャッシュ、結果、パッケージの一覧のフォルダ
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - /etc/hell-defense/backup
+    - /var/cache/hell-defense-backup
+    - /var/lib/hell-defense/backup
+    - /var/backups/hell-defense-packages
+
+# 秘密 (パスワードと保管先) はログにも差分にも出さない
+- name: リポジトリのパスワード
+  ansible.builtin.copy:
+    content: "{{ helldef_backup_password }}\n"
+    dest: /etc/hell-defense/backup/password
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: 保管先と、それに要る環境変数
+  ansible.builtin.template:
+    src: env.j2
+    dest: /etc/hell-defense/backup/env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: 対象と、外すもの
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/hell-defense/backup/{{ item }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: [include.txt, exclude.txt]
+
+- name: バックアップのスクリプト
+  ansible.builtin.template:
+    src: hell-defense-backup.j2
+    dest: /usr/local/sbin/hell-defense-backup
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: systemd の unit
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - hell-defense-backup.service
+    - hell-defense-backup.timer
+  register: helldef_backup_units
+
+- name: unit の書き方を確かめる
+  ansible.builtin.command:
+    argv: [systemd-analyze, verify, /etc/systemd/system/hell-defense-backup.service, /etc/systemd/system/hell-defense-backup.timer]
+  changed_when: false
+  when: not ansible_check_mode
+
+# restic の出力には保管先が出ることがあるので、ログに出さない。失敗の中身はサーバーで
+# sudo /usr/local/sbin/hell-defense-backup --init (または --verify) を動かして見る
+- name: リポジトリが無ければ作る
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/hell-defense-backup, "{{ '--init' if helldef_backup_init | bool else '--verify' }}"]
+  register: helldef_backup_repo
+  changed_when: helldef_backup_repo.stdout is search('作った')
+  failed_when: false
+  no_log: true
+  when: not ansible_check_mode
+
+- name: リポジトリを開けたか
+  ansible.builtin.assert:
+    that: helldef_backup_repo.rc == 0
+    fail_msg: >-
+      リポジトリを{{ '作れなかった' if helldef_backup_init | bool else '開けなかった (helldef_backup_init が false なので作らない)' }}。
+      保管先、パスワード、helldef_backup_env を確かめる。理由はサーバーで
+      sudo /usr/local/sbin/hell-defense-backup {{ '--init' if helldef_backup_init | bool else '--verify' }} を動かすと出る
+    quiet: true
+  when: not ansible_check_mode
+
+# 初めての --check では、まだ unit のファイルが無い
+- name: タイマーを動かす
+  ansible.builtin.systemd:
+    name: hell-defense-backup.timer
+    enabled: true
+    # 時刻を変えたときは、起動し直さないと次の時刻に反映されない
+    state: "{{ 'restarted' if helldef_backup_units is changed else 'started' }}"
+    daemon_reload: "{{ helldef_backup_units is changed }}"
+  when: not ansible_check_mode

@@ -1,0 +1,23 @@
+# hell-defense: ポートの走査の遮断を読み込む (Ansible が置く)
+[Unit]
+Description=hell-defense: portscan (nft table inet hell_portscan)
+DefaultDependencies=no
+Wants=network-pre.target
+After=local-fs.target nftables.service firewalld.service ufw.service
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/hell-defense/portscan.nft
+# 表を作り直す前に止めて、人が外した相手を控えに書かせる。作り直したあとで動かして、遮断中の相手を戻させる
+ExecReload=-/usr/bin/systemctl stop hell-defense-portscan-ban.service
+ExecReload=/usr/sbin/nft -f /etc/hell-defense/portscan.nft
+# 読み込み直しは人か role が行うので、起動の回数の上限 (落ち続けるときのため) には数えない
+ExecReload=-/usr/bin/systemctl reset-failed hell-defense-portscan-ban.service
+ExecReload=-/usr/bin/systemctl --no-block start hell-defense-portscan-ban.service
+ExecStop=-/usr/sbin/nft delete table inet hell_portscan
+
+[Install]
+WantedBy=multi-user.target

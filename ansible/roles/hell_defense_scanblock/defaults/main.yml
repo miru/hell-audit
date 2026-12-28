@@ -1,0 +1,21 @@
+# 決めた相手と、ホストのファイアウォールが止めた相手を、すべての通信 (入る、出る、通り抜け) で遮断する
+# (nftables の inet hell_scanblock、ufw より前の filter - 10)。
+# present: 入れる。absent: 外す (学んだ一覧も消す)。空 (既定) なら何もしない
+helldef_scanblock: ""
+
+# 遮断する相手。IP アドレスか CIDR。/etc/hell-defense/allow.txt に重なる部分は入れない
+helldef_scanblock_list: []
+
+# ホストのファイアウォールが止めた送信元を、カーネルのログから毎日学ぶ。
+# 既定は学ばない。送信元は偽れるので、学ぶなら、自分の端末の接続元などを helldef_allow に必ず書く
+helldef_scanblock_learn: false
+# 学ぶ行の接頭辞 (ufw は [UFW BLOCK]、firewalld は filter_IN_)。ファイアウォールが記録していることが前提
+helldef_scanblock_learn_prefixes: "{{ helldef_os.block_log_prefixes }}"
+# 何回止められた相手を入れるか (1 日の中で)
+helldef_scanblock_learn_min_hits: 1
+# この日数のあいだ、ファイアウォールにも遮断のログにも出なかった相手は外す
+helldef_scanblock_learn_days: 90
+# 学んだ一覧の上限。超えたら、最後に見た日の古いものから外す
+helldef_scanblock_learn_max: 50000
+# 学ぶ時刻 (systemd の OnCalendar)
+helldef_scanblock_learn_schedule: "*-*-* 04:47:00"

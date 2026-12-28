@@ -1,0 +1,8 @@
+# hell_defense_updates の role が置いたもの。手で変えても、次の実行で元に戻る。
+# 空の OnCalendar= で、パッケージの既定の時刻を消す
+[Timer]
+OnCalendar=
+{% for t in helldef_updates_times %}
+OnCalendar=*-*-* {{ t }}:00
+{% endfor %}
+RandomizedDelaySec=0

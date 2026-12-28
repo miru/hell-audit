@@ -1,0 +1,14 @@
+# hell-audit の role が置いたもの。手で変えても、次の実行で元に戻る
+[Unit]
+Description=hell-audit: 1 日 1 回、事実を集める
+
+[Timer]
+OnCalendar={{ hellaudit_on_calendar }}
+RandomizedDelaySec=30m
+# 毎日ずれると、前の報告から 24 時間を超えた分の出来事が、どの報告にも出ない
+FixedRandomDelay=true
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

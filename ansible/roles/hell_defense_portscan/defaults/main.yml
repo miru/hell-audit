@@ -1,0 +1,25 @@
+# 閉じたポートを次々に試す相手 (ポートの走査) を遮断する (nftables の inet hell_portscan、filter - 8)。
+#   1 段目: 同じ送信元 (IPv6 は /64) が、1 分のうちに違うポートへ 4 回 → 送信元を遮断
+#   2 段目: 同じまとまり (IPv4 は /24、IPv6 は /64) が、おおむね 1 時間に違うポートへ 6 回 → まとまりを遮断
+#           (アドレスを替えながらゆっくり試す相手のため)
+# 同じポートへの送り直しは 1 回と数える。遮断しない相手 (/etc/hell-defense/allow.txt) は数えない。
+# 1 回目は 24 時間。遮断が明けてからまた走査した相手は、7 日、30 日と長くする。
+# present: 入れる。absent: 外す。空 (既定) なら何もしない
+helldef_portscan: ""
+
+# 数えないインターフェース。* で終わる名前は前方一致
+helldef_portscan_exempt_interfaces: [lo, tailscale0, docker0, "br-*"]
+
+# 公開しているポート (数えない)。ここに無い公開のポートは、1 回の接続が 1 回に数えられる
+helldef_portscan_open_tcp: [80, 443]
+# 41641 は Tailscale の直接の通信
+helldef_portscan_open_udp: [41641]
+
+# 1 回目に遮断する時間 (最長 720)
+helldef_portscan_ban_hours: 24
+# 遮断が明けてからまた走査した相手の、2 回目、3 回目… の遮断の日数 (最長 30)。最後の値で頭打ち。
+# 前の値より短くはできない。[] なら延ばさない。/24 ごとの遮断は、巻き込む相手が多いので延ばさない。
+# 期限の前に人が外した相手は、1 回目に戻す。走査の送信元は偽れるので、止めると困る相手は helldef_allow に書く
+helldef_portscan_repeat_ban_days: [7, 30]
+# 遮断が明けてからこの日数のあいだ走査しなければ、1 回目に戻す
+helldef_portscan_repeat_forget_days: 30

@@ -1,0 +1,12 @@
+# hell-defense: ModSecurity の監査ログ。Ansible (hell_defense_modsecurity) が置く。
+# nginx が開いたままにするので、切り詰めて回す (copytruncate)。監査の modsecurity モジュールは
+# audit.json と audit.json.1 を読むので、.1 は圧縮しない (delaycompress)
+/var/log/modsecurity/audit.json {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

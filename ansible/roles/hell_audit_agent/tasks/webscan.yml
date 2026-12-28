@@ -1,0 +1,30 @@
+# 防御の role でない道具の遮断のサービスを、/etc/hell-audit/webscan/ban.service のリンクで決める
+- name: 見る webscan の unit を決めるフォルダ
+  ansible.builtin.file:
+    path: /etc/hell-audit/webscan
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: hellaudit_webscan_unit | length > 0
+
+# 持ち主と権限は書かない (書くと、リンク先の unit のほうが変わる)
+- name: 見る webscan の unit
+  ansible.builtin.file:
+    src: "{{ hellaudit_webscan_unit }}"
+    dest: /etc/hell-audit/webscan/ban.service
+    state: link
+    # 無くてもリンクは作る (agent が webscan を失敗にする)
+    force: true
+    follow: false
+  when: hellaudit_webscan_unit | length > 0
+  # 初めての --check では、まだフォルダが無い
+  ignore_errors: "{{ ansible_check_mode }}"
+  notify: 1 回集める
+
+- name: 決めた webscan の unit を外す
+  ansible.builtin.file:
+    path: /etc/hell-audit/webscan
+    state: absent
+  when: hellaudit_webscan_unit | length == 0
+  notify: 1 回集める

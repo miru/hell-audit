@@ -1,0 +1,11 @@
+# hell-defense: lynis の HTTP-6710。Ansible が置く。
+# 自分で書いていないサイトにだけ効く。暗号の指定は TLS 1.2 までのもので、TLS 1.3 には関係ない
+{% if 'ssl_protocols' in helldef_lynis_nginx_missing %}
+ssl_protocols TLSv1.2 TLSv1.3;
+{% endif %}
+{% if 'ssl_ciphers' in helldef_lynis_nginx_missing %}
+ssl_ciphers {{ helldef_os.nginx_ciphers }};
+{% endif %}
+{% if 'ssl_prefer_server_ciphers' in helldef_lynis_nginx_missing %}
+ssl_prefer_server_ciphers on;
+{% endif %}

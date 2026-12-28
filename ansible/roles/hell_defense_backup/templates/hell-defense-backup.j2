@@ -1,0 +1,136 @@
+#!/bin/bash
+# hell_defense_backup の role が置いたもの。手で変えても、次の実行で元に戻る。
+# restic でバックアップを取る。
+#   hell-defense-backup             … バックアップを取る (hell-defense-backup.timer から毎日)。決めた日数ごとに、
+#                                     古い世代の整理 (forget --prune) とリポジトリの確かめ (check) もする
+#   hell-defense-backup --dry-run   … 何が入るかを見るだけ (送らない)
+#   hell-defense-backup --package-lists … 入っているパッケージの一覧だけを書く (サービスが先に動かす)
+#   hell-defense-backup --skip-package-lists … 一覧を書かずにバックアップを取る (サービスが使う)
+#   hell-defense-backup --init      … リポジトリが無ければ作る (role が使う)
+#   hell-defense-backup --verify    … リポジトリを開けるかだけを確かめる (role が使う)
+#   hell-defense-backup restic ...  … 設定を読んで restic を動かす (例: restic snapshots、restic restore latest --target /root/restore)
+# sudo では /usr/local/sbin/hell-defense-backup と書く (RHEL 系の sudo は /usr/local/sbin を探さない)
+# 設定は /etc/hell-defense/backup/ (env、password、include.txt、exclude.txt)。結果は /var/lib/hell-defense/backup/last.json。
+# 失敗するとユニットが failed になり、エラーはジャーナル (journalctl -u hell-defense-backup) に残る。
+# 終了コード 3 は「読めないファイルがあった (スナップショットはできている)」
+set -uo pipefail
+[ "$(id -u)" = 0 ] || { echo "root で動かす" >&2; exit 1; }
+umask 077
+
+CONF=/etc/hell-defense/backup
+STATE=/var/lib/hell-defense/backup
+PKG=/var/backups/hell-defense-packages
+HOST={{ helldef_backup_hostname | quote }}
+TAG=hell-defense
+
+set -a
+# shellcheck disable=SC1091
+. "$CONF/env" || { echo "$CONF/env を読めない" >&2; exit 1; }
+set +a
+
+case "${1:-}" in
+--init | --verify)
+  err=$(restic cat config 2>&1 >/dev/null)
+  rc=$?
+  [ "$rc" = 0 ] && { echo "リポジトリがある"; exit 0; }
+  # 無いときの終了コードは 10 (restic 0.17 から)。古い版はエラーの文で見分ける。
+  # 開けないだけのときに作ろうとしても、restic init はあるリポジトリを上書きしないので止まる
+  if [ "$1" = --verify ] || { [ "$rc" != 10 ] && ! grep -qiE 'does not exist|no such file|is there a repository' <<<"$err"; }; then
+    printf '%s\n' "$err" >&2
+    echo "リポジトリを開けない (終了コード $rc)" >&2
+    exit 1
+  fi
+  restic init >/dev/null || { echo "リポジトリを作れない" >&2; exit 1; }
+  echo "リポジトリを作った"
+  exit 0
+  ;;
+restic)
+  shift
+  exec restic "$@"
+  ;;
+--dry-run | --package-lists | --skip-package-lists | "") ;;
+*)
+  sed -n '3,11p' "$0" >&2
+  exit 2
+  ;;
+esac
+
+# 入っているパッケージの一覧 (戻すときに、この一覧でパッケージを入れ直してから /etc などを戻す)。
+# 書けなくてもバックアップは取る。dnf はログと履歴のデータベースに書くので、サービスはこれを
+# 書き込みを絞らずに先に動かす (ExecStartPre)
+if [ "${1:-}" != --skip-package-lists ]; then
+  mkdir -p "$PKG"
+{% for l in helldef_os.package_lists %}
+  if {{ l.argv | map('quote') | join(' ') }} >"$PKG/{{ l.name }}.tmp"; then
+    mv "$PKG/{{ l.name }}.tmp" "$PKG/{{ l.name }}"
+  else
+    rm -f "$PKG/{{ l.name }}.tmp"
+    echo "警告: パッケージの一覧 {{ l.name }} を書けない" >&2
+  fi
+{% endfor %}
+  uname -r >"$PKG/kernel.txt"
+fi
+[ "${1:-}" = --package-lists ] && exit 0
+
+# 対象のうち、あるものだけを渡す (無いパスを渡すと、restic が「不完全」として終わるため)
+list=$(mktemp) && out=$(mktemp) || { echo "一時ファイルを作れない" >&2; exit 1; }
+trap 'rm -f "$list" "$out"' EXIT
+grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$CONF/include.txt" | while IFS= read -r p; do
+  [ -e "$p" ] && printf '%s\n' "$p"
+done >"$list"
+printf '%s\n' "$PKG" >>"$list"
+
+common=(--files-from-verbatim "$list" --exclude-file "$CONF/exclude.txt" --exclude-caches --host "$HOST"{% if helldef_backup_one_file_system | bool %} --one-file-system{% endif %})
+
+if [ "${1:-}" = --dry-run ]; then
+  restic backup --dry-run -v "${common[@]}"
+  exit $?
+fi
+
+# 前に済ませてから $2 日たったか ($1: prune か check)
+due() {
+  [ "$2" -gt 0 ] || return 1
+  # タイマーの時刻のずれで 1 回飛ばさないように、2 時間早めに数える
+  [ -z "$(find "$STATE/last-$1" -mmin -$(($2 * 1440 - 120)) 2>/dev/null)" ]
+}
+
+mkdir -p "$STATE"
+started=$(date --iso-8601=seconds)
+# 進み具合の行は捨てる
+restic backup --json --tag "$TAG" "${common[@]}" | grep --line-buffered -v '"message_type":"status"' >"$out"
+rc=${PIPESTATUS[0]}
+summary=$(grep '"message_type":"summary"' "$out" | tail -n 1)
+errors=$(grep -c '"message_type":"error"' "$out")
+# 読めなかったファイルなどのエラーをジャーナルに出す
+grep '"message_type":"error"' "$out" | head -n 50 >&2
+[ "$rc" = 0 ] || echo "バックアップが失敗した (restic の終了コード $rc)" >&2
+
+prune_rc=null
+check_rc=null
+if [ "$rc" = 0 ] || [ "$rc" = 3 ]; then
+{% if helldef_backup_prune | bool %}
+  if due prune {{ helldef_backup_prune_days | int }}; then
+    restic forget --host "$HOST" --tag "$TAG" --group-by host,tags{% for k, v in helldef_backup_keep | dictsort %} --keep-{{ k }} {{ v | int }}{% endfor %} --prune
+    prune_rc=$?
+    if [ "$prune_rc" = 0 ]; then touch "$STATE/last-prune"; else echo "古い世代の整理が失敗した (終了コード $prune_rc)" >&2; fi
+  fi
+{% endif %}
+  if due check {{ helldef_backup_check_days | int }}; then
+    restic check{% if helldef_backup_check_read_data_subset | string | length > 0 %} --read-data-subset={{ helldef_backup_check_read_data_subset }}{% endif %}
+
+    check_rc=$?
+    if [ "$check_rc" = 0 ]; then touch "$STATE/last-check"; else echo "リポジトリの確かめ (check) が失敗した (終了コード $check_rc)" >&2; fi
+  fi
+fi
+finished=$(date --iso-8601=seconds)
+
+# 結果を残す。exit_code は backup の終了コード (0: 成功、3: 読めないファイルがあった、それ以外: 失敗)
+printf '{"started":"%s","finished":"%s","exit_code":%d,"errors":%d,"prune_exit_code":%s,"check_exit_code":%s,"summary":%s}\n' \
+  "$started" "$finished" "$rc" "$errors" "$prune_rc" "$check_rc" "${summary:-null}" >"$STATE/last.json.tmp"
+mv "$STATE/last.json.tmp" "$STATE/last.json"
+[ "$rc" = 0 ] && cp "$STATE/last.json" "$STATE/last-success.json"
+
+for c in "$rc" "$prune_rc" "$check_rc"; do
+  [ "$c" = null ] || [ "$c" = 0 ] || exit "$c"
+done
+exit 0

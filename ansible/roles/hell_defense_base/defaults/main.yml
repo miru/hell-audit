@@ -1,0 +1,17 @@
+# 防御の role に共通の値。どの防御も、ここに書いた相手は遮断しない。
+
+# 遮断しない相手 (自分の端末の接続元、監視の送信元など)。IP アドレスか CIDR
+helldef_allow: []
+# 遮断しない内側の範囲 (VPN など)。既定は空 (D79)。
+# 例: Tailscale を使うなら [100.64.0.0/10, "fd7a:115c:a1e0::/48"]
+helldef_trusted_networks: []
+# サーバー自身のグローバルなアドレスも遮断しない。サーバーから自分に試した 1 回 (ポートの確かめなど) で、
+# 自分を遮断しないように
+helldef_allow_self: true
+# 変更のあとで SSH で入り直せなかったとき、元に戻すまでの分
+helldef_guard_minutes: 10
+
+# RHEL 系で、EPEL にしか無い部品 (ModSecurity、restic) を入れるとき、EPEL を有効にする (D47)。
+# epel-release を入れる (Rocky Linux、AlmaLinux)。RHEL 本体は CRB の有効化が別に要るので、手で入れておく。
+# false なら EPEL を足さず、無ければ止まる
+helldef_epel: true

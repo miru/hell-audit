@@ -1,0 +1,12 @@
+# hell_defense_backup の role が置いたもの。手で変えても、次の実行で元に戻る
+[Unit]
+Description=hell-defense: 毎日のバックアップ
+
+[Timer]
+OnCalendar={{ helldef_backup_schedule }}
+RandomizedDelaySec={{ helldef_backup_random_delay }}
+# 止まっていて逃した分は、起動したあとに取る
+Persistent=true
+
+[Install]
+WantedBy=timers.target

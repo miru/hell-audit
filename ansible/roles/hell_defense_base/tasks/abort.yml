@@ -1,0 +1,22 @@
+# 変える途中で失敗したとき: arm.yml の安全装置をすぐに動かして元に戻し、止まる。
+#   guard_name: arm.yml と同じ名前
+#   guard_reason: 止まる理由
+- name: "{{ guard_name }}: すぐに元に戻す"
+  ansible.builtin.command:
+    argv: [systemctl, start, --wait, "hell-defense-rollback-{{ guard_name }}.service"]
+  register: helldef_guard_aborted
+  changed_when: true
+  ignore_errors: true
+
+- name: "{{ guard_name }}: 戻せたので、タイマーを止める"
+  ansible.builtin.command:
+    argv: [systemctl, stop, "hell-defense-rollback-{{ guard_name }}.timer"]
+  changed_when: false
+  ignore_errors: true
+  when: helldef_guard_aborted is succeeded
+
+- name: "{{ guard_name }}: 止まる"
+  ansible.builtin.fail:
+    msg: >-
+      {{ guard_reason }}。元に戻した (戻せなかったときは、{{ helldef_guard_minutes }} 分以内にタイマーが戻す)。
+      記録は /var/lib/hell-defense/rollback/{{ guard_name }}.log

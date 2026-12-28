@@ -1,0 +1,99 @@
+- name: 一覧から遮断のテーブルを作るスクリプト
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: blocklist
+
+- name: 前から入っているか
+  ansible.builtin.command:
+    argv: [systemctl, is-active, hell-defense-scanblock.service]
+  register: helldef_scanblock_was
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: 安全装置
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: arm
+  when: not ansible_check_mode
+  vars:
+    guard_name: scanblock
+    guard_prepare: |
+      rm -f /var/lib/hell-defense/rollback/scanblock.txt
+      if [ -e /etc/hell-defense/scanblock.txt ]; then cp -a /etc/hell-defense/scanblock.txt /var/lib/hell-defense/rollback/scanblock.txt; fi
+    guard_script: |
+      {% if helldef_scanblock_was.stdout == 'active' %}
+      cp -a /var/lib/hell-defense/rollback/scanblock.txt /etc/hell-defense/scanblock.txt
+      systemctl reload hell-defense-scanblock.service
+      {% else %}
+      systemctl disable --now hell-defense-scanblock-learn.timer hell-defense-scanblock.service
+      nft list table inet hell_scanblock >/dev/null 2>&1 && nft delete table inet hell_scanblock
+      {% endif %}
+
+- name: 遮断する相手
+  ansible.builtin.template:
+    src: scanblock.txt.j2
+    dest: /etc/hell-defense/scanblock.txt
+    owner: root
+    group: root
+    mode: "0644"
+  register: helldef_scanblock_file
+
+- name: 学ぶスクリプト
+  ansible.builtin.copy:
+    src: hell-defense-scanblock-learn
+    dest: /usr/local/sbin/hell-defense-scanblock-learn
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: ユニット
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - hell-defense-scanblock.service
+    - hell-defense-scanblock-learn.service
+    - hell-defense-scanblock-learn.timer
+  register: helldef_scanblock_units
+
+- name: systemd に読ませる
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: helldef_scanblock_units is changed and not ansible_check_mode
+
+- name: 遮断を動かす
+  ansible.builtin.systemd_service:
+    name: hell-defense-scanblock.service
+    enabled: true
+    state: started
+  register: helldef_scanblock_started
+  when: not ansible_check_mode
+
+# 一覧か、遮断しない相手が変わったら、作り直す
+- name: 読み直す
+  ansible.builtin.systemd_service:
+    name: hell-defense-scanblock.service
+    state: reloaded
+  when: >-
+    not ansible_check_mode and helldef_scanblock_started is not changed and
+    (helldef_scanblock_file is changed or helldef_allow_file is changed or helldef_scanblock_units is changed)
+
+- name: 学ぶタイマー
+  ansible.builtin.systemd_service:
+    name: hell-defense-scanblock-learn.timer
+    enabled: "{{ helldef_scanblock_learn | bool }}"
+    state: "{{ 'started' if helldef_scanblock_learn | bool else 'stopped' }}"
+  when: not ansible_check_mode
+
+- name: 確かめる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: confirm
+  when: not ansible_check_mode
+  vars:
+    guard_name: scanblock
+    guard_check: [nft, list, chain, inet, hell_scanblock, input]

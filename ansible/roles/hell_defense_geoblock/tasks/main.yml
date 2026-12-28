@@ -1,0 +1,20 @@
+# 空 (既定) なら何もしない (meta: end_role は ansible-core 2.18 からなので、when で飛ばす)
+- name: 設定を確かめる
+  ansible.builtin.assert:
+    that:
+      - helldef_geoblock in ['present', 'absent']
+      - helldef_geoblock == 'absent' or helldef_geoblock_countries | length > 0
+      - helldef_geoblock_countries | map('string') | reject('match', '^[A-Z]{2}$') | list | length == 0
+      - helldef_geoblock_sources | length > 0
+      - helldef_geoblock_sources | map('string') | reject('match', '^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+$') | list | length == 0
+      - helldef_geoblock_max_shrink | float > 0 and helldef_geoblock_max_shrink | float < 1
+      - helldef_geoblock_schedule is match('^[0-9A-Za-z*:,./ -]+$')
+    fail_msg: >-
+      helldef_geoblock は present か absent。present では helldef_geoblock_countries に国 (CN などの 2 文字の大文字) を書く。
+      取り先は https の URL、減り方の上限は 0 と 1 のあいだ、時刻は systemd の OnCalendar の書き方
+    quiet: true
+  when: helldef_geoblock | length > 0
+
+- name: 入れるか外すか
+  ansible.builtin.include_tasks: "{{ helldef_geoblock }}.yml"
+  when: helldef_geoblock | length > 0

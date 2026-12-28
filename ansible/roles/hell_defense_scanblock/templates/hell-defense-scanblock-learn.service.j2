@@ -1,0 +1,37 @@
+# hell-defense: ホストのファイアウォールが止めた送信元を学ぶ (Ansible が置く)。
+# 学ぶのは root でない一時のユーザー。読み込む (確かめる) のは root の hell-defense-blocklist
+[Unit]
+Description=hell-defense: learn scanblock addresses from the kernel log
+After=hell-defense-scanblock.service
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+StateDirectory=hell-defense-scanblock
+StateDirectoryMode=0755
+ExecStart=/usr/local/sbin/hell-defense-scanblock-learn --state /var/lib/hell-defense-scanblock --hours 25 {% for p in helldef_scanblock_learn_prefixes %}"--prefix={{ p }}" {% endfor %}--days {{ helldef_scanblock_learn_days | int }} --max {{ helldef_scanblock_learn_max | int }} --min-hits {{ helldef_scanblock_learn_min_hits | int }}
+ExecStartPost=+/usr/bin/systemctl reload hell-defense-scanblock.service
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0022

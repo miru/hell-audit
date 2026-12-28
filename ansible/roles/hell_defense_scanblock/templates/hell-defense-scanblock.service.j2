@@ -1,0 +1,18 @@
+# hell-defense: 遮断の一覧を nftables の inet hell_scanblock に読み込む (Ansible が置く)
+[Unit]
+Description=hell-defense: scanblock (nft table inet hell_scanblock)
+DefaultDependencies=no
+Wants=network-pre.target
+After=local-fs.target nftables.service firewalld.service ufw.service
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/hell-defense-blocklist --name scanblock --priority 10 --list /etc/hell-defense/scanblock.txt --inbound /var/lib/hell-defense-scanblock/learned.txt
+ExecReload=/usr/local/sbin/hell-defense-blocklist --name scanblock --priority 10 --list /etc/hell-defense/scanblock.txt --inbound /var/lib/hell-defense-scanblock/learned.txt
+ExecStop=-/usr/sbin/nft delete table inet hell_scanblock
+
+[Install]
+WantedBy=multi-user.target

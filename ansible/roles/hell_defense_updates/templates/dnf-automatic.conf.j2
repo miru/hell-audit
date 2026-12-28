@@ -1,0 +1,22 @@
+# hell_defense_updates の role が置いたもの。手で変えても、次の実行で元に戻る。
+# 時刻は /etc/systemd/system/dnf-automatic.timer.d/hell-defense.conf
+[commands]
+upgrade_type = {{ 'security' if helldef_updates_scope == 'security' else 'default' }}
+random_sleep = 0
+network_online_timeout = 60
+download_updates = yes
+apply_updates = yes
+{% if helldef_updates_reboot_time | length > 0 %}
+# 再起動が要る更新のあと、この時刻に再起動する (ログイン中でも)
+reboot = when-needed
+reboot_command = shutdown -r {{ helldef_updates_reboot_time }}
+{% else %}
+reboot = never
+{% endif %}
+
+# 結果は journal に残す
+[emitters]
+emit_via = stdio
+
+[base]
+debuglevel = 1

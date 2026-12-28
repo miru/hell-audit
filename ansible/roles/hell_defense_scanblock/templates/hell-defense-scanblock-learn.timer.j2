@@ -1,0 +1,11 @@
+# hell-defense: 毎日、止められた送信元を学ぶ (Ansible が置く)
+[Unit]
+Description=hell-defense: daily scanblock learning
+
+[Timer]
+OnCalendar={{ helldef_scanblock_learn_schedule }}
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,22 @@
+# hell-defense: 検査そのものに大きな負荷がかかる要求を、本文を読む前 (phase 1) に断る。番号は 1000250〜1000259。
+# before.conf (除外) の後に読む。除外で検査しない (ctl:ruleEngine=Off) 要求は断らず (before.conf がこの番号も外す)、見るだけ (DetectionOnly) の
+# 要求は断る。エンジンが本文を解析するときの負荷なので、見るだけにしても防げないため。
+# Ansible (hell_defense_modsecurity) が置く。手で書き換えない。値の理由は roles/hell_defense_modsecurity/defaults/main.yml。
+{% if helldef_modsecurity_max_cookies | int > 0 %}
+SecRule &REQUEST_COOKIES "@gt {{ helldef_modsecurity_max_cookies | int }}" \
+    "id:1000250,phase:1,deny,status:400,t:none,log,auditlog,msg:'hell-defense: too many cookies',tag:'hell-defense-limit',ctl:ruleEngine=On"
+{% endif %}
+{% if helldef_modsecurity_deny_multipart | bool %}
+SecRule REQUEST_HEADERS:Content-Type "@rx ^multipart/" \
+    "id:1000251,phase:1,deny,status:415,t:none,t:lowercase,log,auditlog,msg:'hell-defense: multipart is not accepted',tag:'hell-defense-limit',ctl:ruleEngine=On"
+{% endif %}
+{% if helldef_modsecurity_deny_json | bool %}
+# CRS の 901 は application/*+json なども JSON として解析するので、json を含むもの全部
+{% set paths = helldef_modsecurity_json_paths %}
+SecRule REQUEST_HEADERS:Content-Type "@contains json" \
+    "id:1000252,phase:1,deny,status:415,t:none,t:lowercase,log,auditlog,msg:'hell-defense: json is not accepted here',tag:'hell-defense-limit',{{ 'chain' if paths else 'ctl:ruleEngine=On' }}"
+{% for p in paths %}
+    SecRule REQUEST_FILENAME "!@beginsWith {{ p }}" \
+        "t:none,t:urlDecodeUni,t:normalizePath,{{ 'ctl:ruleEngine=On' if loop.last else 'chain' }}"
+{% endfor %}
+{% endif %}

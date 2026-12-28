@@ -1,0 +1,197 @@
+# 判定の方針のサンプル。監査サーバーに置き、hell-audit の --policy に渡す (サーバーには置かない)。
+# $ cp examples/policy.toml ~/hell-audit/policy.toml
+#
+# 書き方: "#" のすぐ後ろか、空白 2 つ以上の後ろに文字がある行が設定。"#" を消すと効く。
+# - 節の見出し ([modules.host] など) と、その下の項目を一緒に外す。
+# - 「既定」と書いたものは、外しても今と同じ判定になる。変えたい値だけを書けばよい。
+# - 「例」と書いたものは既定では空。自分の環境の値に書き換えてから使う。
+# 綴りの間違いは、エラーか所見 (evaluation_failed) で分かる。
+# 説明: docs/guide/policy_ja.md。どの所見に効くかは docs/SPEC_ja.md の「方針の項目」の列。
+# 自分の値を書いたものは git に入れない。
+
+# 報告がこの時間より古ければ、集めるのが止まっているとみなす (既定)
+#max_age_hours = 36
+
+# ==== 全部のサーバーに効く設定 ====
+
+# ---- host: ディスクとメモリ (既定) ----
+#[modules.host]
+#disk_warning_pct = 80
+#disk_critical_pct = 90
+# 使えるメモリがこの割合を下回ったら知らせる
+#memory_available_warning_pct = 10.0
+#swap_warning_pct = 50.0
+
+# ---- updates: パッケージの更新 (既定) ----
+#[modules.updates]
+# 同じセキュリティ更新が、この回数だけ続けて報告に残っていたら知らせる
+#security_pending_reports = 3
+# 更新の一覧がこの時間より古ければ知らせる
+#metadata_max_age_hours = 72.0
+# 同じサービスが、この回数だけ続けて再起動を待っていたら知らせる
+#restart_pending_reports = 3
+
+# ---- pro: Ubuntu Pro の更新 (既定) ----
+#[modules.pro]
+#pending_reports = 3
+
+# ---- services: 動いていてほしいサービス (例) ----
+#[modules.services]
+#required = ["chrony.service"]
+
+# ---- ports: 待ち受けているポート ----
+#[modules.ports]
+# 外から届いてよいポート (例)。書くと、ほかのポートを全部知らせる。
+# 書かなければ、前の報告に無かったポートが出たときだけ知らせる
+#allowed = ["tcp/22"]
+# 起動のたびにポートが変わるので見ないプロセス (既定)
+#ignore_processes = ["tailscaled"]
+
+# ---- firewall: ufw と firewalld ----
+#[modules.firewall]
+# ファイアウォールが必ず要る (既定)。nftables を直接使うサーバーでは false
+#required = true
+# どこからでも届いてはいけないポート (例)。ports と違い、"番号/プロトコル" の順に書く
+#internal_ports = ["2222/tcp"]
+
+# ---- blocks: 自動遮断の記録 ----
+#[modules.blocks]
+# 無いか空なら知らせる nftables の集合 (例)
+#required_sets = ["inet hell_geoblock v4"]
+# サーバーから出る通信を止めた記録のうち、知らせない接頭辞 (既定)
+#ignore_outbound = ["[UFW BLOCK]"]
+
+# ---- nftables: 規則の変化 ----
+#[modules.nftables]
+# 無ければ critical にする表 (例)
+#required_tables = ["inet hell_portscan"]
+# 変化を見ない表 (既定)。ufw、Docker、firewalld が自分で書き換えるもの
+#ignore_tables = [
+#  "ip filter", "ip nat", "ip mangle", "ip raw", "ip security",
+#  "ip6 filter", "ip6 nat", "ip6 mangle", "ip6 raw", "ip6 security",
+#  "inet firewalld", "ip firewalld", "ip6 firewalld", "bridge filter", "arp filter",
+#]
+
+# ---- logins: ログイン (例) ----
+#[modules.logins]
+# ログインしてよい送信元。書くと、ほかからのログインを知らせる。書かなければ見ない
+#trusted_networks = ["100.64.0.0/10"]
+
+# ---- auditd: 監査の記録 ----
+#[modules.auditd]
+# 出来事があれば知らせる規則の名前 (-k で付けたもの。例)
+#alert_keys = ["identity"]
+# 規則を固定してある (-e 2) はずなら true (既定は false)
+#immutable = false
+# auditd と規則が無ければ critical にするなら true (既定は false)
+#required = false
+# カーネルを audit=1 で起動していなければ知らせる (既定)
+#boot_param = true
+# ログインに失敗してよい送信元 (例)。書かなければ見ない
+#trusted_networks = ["100.64.0.0/10"]
+
+# ---- time: 時刻のずれ (既定) ----
+#[modules.time]
+#max_offset_seconds = 1.0
+
+# ---- configs: 設定のファイルの変化 (例) ----
+#[modules.configs]
+# 変わっても知らせないパス。"/" で終わると、その下の全部
+#ignore = ["/etc/cups/"]
+
+# ---- integrity: 持ち主の無いファイル (例) ----
+#[modules.integrity]
+# どのパッケージのものでもなくてよいと確かめたファイル。パスの全体が同じものだけ
+#expected_unowned = ["/usr/lib/systemd/system/screen-cleanup.service"]
+
+# ---- certs: 証明書の期限 (既定。標準添付) ----
+#[modules.certs]
+#warning_days = 21
+#critical_days = 7
+
+# ---- lynis: 設定の点検 (既定。標準添付) ----
+#[modules.lynis]
+# 強化指数が前の報告からこれだけ下がったら知らせる
+#index_drop = 3
+
+# ---- correlate: モジュールをまたいだ突き合わせ (例) ----
+#[modules.correlate]
+# 自分の環境に当てはまらない所見
+#skip = ["sudo_without_audit"]
+
+# ---- cve: 脆弱性の照合 ----
+#[modules.cve]
+# 外から届く部品 (既定)。重い CVE を critical にする。ソースパッケージの名前で書く。カーネルは kernel、
+# 自分でビルドしたプログラムは hellaudit_cargo_locks に書いた名前
+#internet = ["kernel", "glibc", "openssl", "openssh", "zlib", "nginx", "apache2", "httpd"]
+# カーネルの中で、外からの通信が通る所 (既定)
+#kernel_subsystems = [
+#  "net", "tcp", "udp", "ipv4", "ipv6", "inet", "inet6", "icmp", "icmpv6", "ip", "ip6",
+#  "netfilter", "nf_tables", "nft", "nf_conntrack", "ipvs", "bridge", "veth",
+#  "virtio_net", "virtio-net", "wireguard", "tun", "af_packet", "packet", "bpf",
+#  "skbuff", "gro", "gso", "ethtool", "vxlan", "geneve",
+#]
+# 直った版が出てから、この時間を過ぎても入っていなければ知らせる (既定)
+#update_warning_hours = 24.0
+# EPSS (攻撃に使われる見込み) がこの値以上なら重くみる (既定)
+#epss_critical = 0.1
+
+# ---- 標準添付と外部のモジュールを使うか ----
+# false: 報告に入っていても使わない。true: 必ず使う (サーバーの側で切られたら warning)。
+# 書かなければ使う。サーバーで集めるのも止めるなら、inventory の hellaudit_modules に書く
+#[modules.docker]
+#enabled = false
+
+# ==== サーバーごとの設定 ====
+# 全体の設定に、項目ごとに重なる。[hosts.<名前>] を書いたサーバーは、一度も報告が届いていなければ
+# report_missing で知らせる。名前は、inventory と reports/ の下のフォルダに揃える。
+
+#[hosts.web1]
+#max_age_hours = 30
+
+#[hosts.web1.modules.services]
+#required = ["nginx.service", "chrony.service"]
+
+#[hosts.web1.modules.ports]
+#allowed = ["tcp/22", "tcp/80", "tcp/443"]
+
+#[hosts.web1.modules.docker]
+#enabled = true
+
+#[hosts.web1.modules.cve]
+# app1 は hellaudit_cargo_locks に書いた名前。全体の internet は混ざらず、置き換わる
+#internet = ["kernel", "openssl", "nginx", "app1"]
+
+# 影響が無いと確かめた CVE。理由と期限を必ず書く。期限を過ぎると、また所見に出る
+#[[hosts.web1.modules.cve.acknowledged]]
+#package = "nginx"
+#cve = "CVE-2026-0000"
+#reason = "この機能を使っていない"
+#until = "2027-03-01"
+
+# 分かっていて受け入れる所見。理由と期限 (UTC の日付) を必ず書く。期限までは通知せず、過ぎると戻る。
+# module、code、subject (対象) は、レポートの「所見」と「対象」の列のとおりに書く。対象が空なら subject は書かない。
+# 既定では warning までを受け入れ、critical になったら知らせる。critical を受け入れるなら severity を足す。
+# どのサーバーでも受け入れるなら [[acknowledged]] に書く
+#[[hosts.web1.acknowledged]]
+#module = "host"
+#code = "disk_high"
+#subject = "/backup"
+#reason = "古い世代を残すために、わざと埋めている"
+#until = "2027-03-01"
+
+# OSV.dev で照らせない部品 (snap など) を、CISA KEV の作った所と製品の名前から探す語
+#[hosts.web1.modules.cve.kev_names]
+#example-snap = ["example vendor"]
+
+# ディストリビューションが作っていない Go のプログラムを、Go のモジュールとして照らす
+#[hosts.web1.modules.cve.go_modules]
+#example-tool = "example.com/tool"
+
+# 作者が GitHub のリポジトリで出した勧告 (GHSA) と照らす部品 (ソースパッケージか snap の名前)。
+# packages には、勧告の Package の欄に作者が書いた、製品の名前を全部書く (書き方は勧告ごとに違うことがある)
+#[hosts.web1.modules.cve.ghsa]
+#example-tool = { repo = "example/tool", packages = ["example-tool", "Example Tool"] }
+
+# 項目が無くても、書いておけば、報告が届かないときに分かる
+#[hosts.db1]

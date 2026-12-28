@@ -1,0 +1,38 @@
+# hell-defense: 国の一覧を RIR の統計から作り直す (Ansible が置く)。
+# 取ってくるのは root でない一時のユーザー。確かめて受け入れ、読み込むのは root の hell-defense-blocklist
+[Unit]
+Description=hell-defense: update the geoblock lists from RIR statistics
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=hell-defense-geoblock
+StateDirectoryMode=0755
+ExecStart=/usr/local/sbin/hell-defense-geoblock-fetch --state /var/lib/hell-defense-geoblock {% for c in helldef_geoblock_countries | sort %}--country {{ c }} {% endfor %}{% for s in helldef_geoblock_sources %}--source {{ s }} {% endfor %}
+
+ExecStartPost=+/usr/local/sbin/hell-defense-blocklist --name geoblock --priority 9 --accept /var/lib/hell-defense-geoblock --accepted /var/lib/hell-defense/geoblock --max-shrink {{ helldef_geoblock_max_shrink | float }}
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0022
+TimeoutStartSec=15min

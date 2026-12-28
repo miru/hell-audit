@@ -1,0 +1,35 @@
+- name: 設定を確かめる
+  ansible.builtin.assert:
+    that:
+      - hellaudit_state in ['present', 'absent']
+      - hellaudit_state == 'absent' or (hellaudit_agent_src == '' and hellaudit_agent_sha256 == '') or (hellaudit_agent_src | length > 0 and hellaudit_agent_sha256 is match('^[0-9a-f]{64}$'))
+      - hellaudit_receive_url is match('^(https://[^/ ]+/*)?$')
+      - hellaudit_state == 'absent' or hellaudit_receive_url == '' or hellaudit_receive_token is match('^hellmon_ingest_[0-9a-f]{64}$')
+      - hellaudit_modules_merged | dict2items | rejectattr('key', 'match', '^[a-z][a-z0-9-]*$') | length == 0
+      - hellaudit_modules_merged.values() | reject('boolean') | length == 0
+      - not (hellaudit_aide | bool) or (hellaudit_modules_merged.aide | default(true))
+      - not (hellaudit_aide | bool and hellaudit_aide_existing | length > 0)
+      - hellaudit_aide_existing | length == 0 or hellaudit_aide_existing.keys() | sort == ['accepted', 'config', 'database']
+      - hellaudit_aide_existing.values() | reject('match', '^/[A-Za-z0-9._/-]+$') | length == 0
+      - hellaudit_aide_existing | length == 0 or (hellaudit_modules_merged.aide | default(true))
+      - hellaudit_webscan_unit is match('^(/[A-Za-z0-9@._/-]+[.]service)?$')
+      - hellaudit_webscan_unit == '' or (hellaudit_modules_merged.webscan | default(true))
+      - hellaudit_cargo_locks | dict2items | rejectattr('key', 'match', '^[A-Za-z0-9][A-Za-z0-9._-]*$') | length == 0
+      - hellaudit_cargo_locks | dict2items | rejectattr('value', 'match', '^/') | length == 0
+      - hellaudit_aide_paths | reject('match', '^/[A-Za-z0-9._/-]+$') | length == 0
+      - hellaudit_aide_excludes | reject('match', '^/[^\s]+$') | length == 0
+      - ansible_facts.os_family in ['Debian', 'RedHat']
+      - ansible_facts.service_mgr == 'systemd'
+    fail_msg: >-
+      hellaudit_state は present か absent。ビルド済みのものを配るなら、hellaudit_agent_src と hellaudit_agent_sha256 (小文字の 16 進 64 文字) を両方書くこと。
+      送るなら hellaudit_receive_url (https://<アドレス>:<ポート>) と hellaudit_receive_token も書くこと。
+      hellaudit_modules と hellaudit_host_modules は {モジュールの id: true か false} (引用符で囲まない)。hellaudit_aide を使うなら aide は切れない。
+      hellaudit_cargo_locks の名前は英数字と . - _ だけ、パスは / で始めること。
+      hellaudit_aide_paths は / で始まる英数字と . _ - のパス、hellaudit_aide_excludes は / で始まる空白の無い正規表現。
+      hellaudit_aide_existing は config、database、accepted の 3 つを / で始まるパスで書き、hellaudit_aide と一緒には使わない。
+      hellaudit_webscan_unit は / で始まる .service のファイル。使うなら aide と webscan は切れない。
+      対象は systemd で動く Ubuntu と RHEL 系
+    quiet: true
+
+- name: 入れるか外すか
+  ansible.builtin.include_tasks: "{{ hellaudit_state }}.yml"

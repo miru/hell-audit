@@ -1,0 +1,126 @@
+# nginx から外し、設定と CRS を消す。監査ログ (/var/log/modsecurity) は残す (後で読めるように)。
+# パッケージは、role が入れたもの (/var/lib/hell-defense/modsecurity-packages.json) だけを消す
+- name: nginx で ModSecurity を有効にする設定を外す
+  ansible.builtin.file:
+    path: "{{ helldef_os.nginx_conf_d }}/hell-defense-modsecurity.conf"
+    state: absent
+  register: helldef_modsec_nginx_removed
+
+- name: nginx が動いているか
+  ansible.builtin.command:
+    argv: [systemctl, is-active, nginx.service]
+  register: helldef_modsec_nginx_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: nginx の設定を確かめる
+  ansible.builtin.command:
+    argv: [nginx, -t, -q]
+  changed_when: false
+  when: not ansible_check_mode and helldef_modsec_nginx_removed is changed
+
+- name: nginx を読み直す
+  ansible.builtin.command:
+    argv: [systemctl, reload, nginx.service]
+  when: >-
+    not ansible_check_mode and helldef_modsec_nginx_removed is changed and
+    helldef_modsec_nginx_active.stdout == 'active'
+
+- name: 設定、CRS、控えを消す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/hell-defense/modsecurity
+    - /etc/logrotate.d/hell-defense-modsecurity
+    - /var/lib/hell-defense/rollback/modsecurity
+    - /var/lib/hell-defense/rollback/modsecurity.sh
+
+- name: 送った CRS のアーカイブ
+  ansible.builtin.find:
+    paths: /var/lib/hell-defense
+    patterns: ["coreruleset-*-minimal.tar.gz"]
+  register: helldef_modsec_archives
+
+- name: 送った CRS のアーカイブを消す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ helldef_modsec_archives.files | map(attribute='path') | list }}"
+
+# --- SELinux の型の規則 --------------------------------------------------------------------
+- name: semanage があるか
+  ansible.builtin.stat:
+    path: /usr/sbin/semanage
+  register: helldef_modsec_semanage
+  when: helldef_os.modsecurity_log_selinux_type | length > 0
+
+- name: SELinux の型の規則を外す
+  when: >-
+    helldef_os.modsecurity_log_selinux_type | length > 0 and
+    helldef_modsec_semanage.stat.exists | default(false)
+  block:
+    - name: 今の SELinux の型の規則
+      ansible.builtin.command:
+        argv: [semanage, fcontext, --list, --locallist]
+      register: helldef_modsec_fcontext
+      changed_when: false
+      check_mode: false
+
+    - name: 規則を外す
+      ansible.builtin.command:
+        argv: [semanage, fcontext, --delete, "/var/log/modsecurity(/.*)?"]
+      when: not ansible_check_mode and '/var/log/modsecurity(/.*)?' in helldef_modsec_fcontext.stdout
+      register: helldef_modsec_fcontext_removed
+
+    - name: 残した監査ログの型を戻す
+      ansible.builtin.command:
+        argv: [restorecon, -R, /var/log/modsecurity]
+      when: helldef_modsec_fcontext_removed is changed
+      failed_when: false
+
+# --- role が入れたパッケージ ---------------------------------------------------------------
+- name: role が入れたパッケージの控え
+  ansible.builtin.slurp:
+    src: /var/lib/hell-defense/modsecurity-packages.json
+  register: helldef_modsec_installed
+  failed_when: false
+
+- name: role が入れたパッケージ
+  ansible.builtin.set_fact:
+    helldef_modsec_installed_packages: >-
+      {{ (helldef_modsec_installed.content | b64decode | from_json)
+         if helldef_modsec_installed.content is defined else [] }}
+
+- name: role が入れたパッケージの名前を確かめる
+  ansible.builtin.assert:
+    that: helldef_modsec_installed_packages | reject('in', helldef_os.packages.modsecurity) | list | length == 0
+    fail_msg: /var/lib/hell-defense/modsecurity-packages.json に、ModSecurity の部品でない名前がある
+    quiet: true
+
+- name: role が入れたパッケージを消す
+  ansible.builtin.package:
+    name: "{{ helldef_modsec_installed_packages }}"
+    state: absent
+  when: helldef_modsec_installed_packages | length > 0
+  register: helldef_modsec_packages_removed
+
+# モジュールを外したので、nginx を確かめて読み直す
+- name: nginx の設定を確かめる (モジュールを外したあと)
+  ansible.builtin.command:
+    argv: [nginx, -t, -q]
+  changed_when: false
+  when: not ansible_check_mode and helldef_modsec_packages_removed is changed
+
+- name: nginx を読み直す (モジュールを外したあと)
+  ansible.builtin.command:
+    argv: [systemctl, reload, nginx.service]
+  when: >-
+    not ansible_check_mode and helldef_modsec_packages_removed is changed and
+    helldef_modsec_nginx_active.stdout == 'active'
+
+- name: role が入れたパッケージの控えを消す
+  ansible.builtin.file:
+    path: /var/lib/hell-defense/modsecurity-packages.json
+    state: absent

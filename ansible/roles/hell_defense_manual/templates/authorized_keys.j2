@@ -1,0 +1,2 @@
+# hell-defense: 監査サーバーの鍵 (Ansible が置く。手で変えない)。動くのは command= の 1 つだけ
+restrict,from="{{ helldef_manual_from | join(',') }}",command="/usr/local/sbin/hell-defense-manual gate" {{ helldef_manual_key | trim }}

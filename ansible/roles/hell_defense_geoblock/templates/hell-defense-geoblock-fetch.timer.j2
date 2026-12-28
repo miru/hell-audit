@@ -1,0 +1,11 @@
+# hell-defense: 毎週、国の一覧を作り直す (Ansible が置く)
+[Unit]
+Description=hell-defense: weekly geoblock update
+
+[Timer]
+OnCalendar={{ helldef_geoblock_schedule }}
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

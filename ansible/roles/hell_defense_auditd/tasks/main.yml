@@ -1,0 +1,21 @@
+# 空 (既定) なら何もしない (meta: end_role は ansible-core 2.18 からなので、when で飛ばす)
+- name: 設定を確かめる
+  ansible.builtin.assert:
+    that:
+      - helldef_auditd in ['present', 'absent']
+      - ansible_facts.architecture in ['x86_64', 'aarch64']
+      - helldef_auditd_backlog | int >= 64
+      - helldef_auditd_ssh_dirs | reject('match', '^/[A-Za-z0-9._/-]+$') | list | length == 0
+      - helldef_auditd_network_paths | reject('match', '^/[A-Za-z0-9._/-]+$') | list | length == 0
+      - helldef_auditd_conf | dict2items | rejectattr('key', 'match', '^[a-z_]+$') | list | length == 0
+      - helldef_auditd_conf | dict2items | map(attribute='value') | map('string') | reject('match', '^[A-Za-z0-9_]+$') | list | length == 0
+      - helldef_auditd_extra_rules | select('search', '[\n\r]') | list | length == 0
+    fail_msg: >-
+      helldef_auditd は present か absent。対象の CPU は x86_64 と aarch64 (システムコールの名前が違う)。
+      パスは / で始まる英数字と . _ - /、auditd.conf の値は英数字と _ だけ
+    quiet: true
+  when: helldef_auditd | length > 0
+
+- name: 入れるか外すか
+  ansible.builtin.include_tasks: "{{ helldef_auditd }}.yml"
+  when: helldef_auditd | length > 0

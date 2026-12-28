@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "written_at": "2026-01-15T22:50:00Z",
+  "summary": "侵入を疑う点はありません。急いで見るものは、2 台に残っているセキュリティ更新の 1 件です。\n更新は web1 と db1 の両方で 3 日続けて残っていて、更新で直る CVE が 1 件あります。db1 は、更新を反映するための再起動も残っています。\nweb1 の /var は 3 日で 74% から 86% に増えました。このまま増えると、数日でログを書けなくなるおそれがあります。\nweb1 の nginx.conf の変化は、作業の記録と時刻が合います。自動遮断は、閉じたポートを探す相手だけに効いています。",
+  "verdict": "warning",
+  "items": [
+    {
+      "findings": ["332fb4997e5494cb", "4624f73d21f8a6b6", "03fec79bcbdba9e5", "b352a94cc7411d6e"],
+      "priority": "high",
+      "title": "2 台に、同じ CVE を直すセキュリティ更新が残っている",
+      "cause": "2 台とも、配られた更新を 3 日間入れていない。",
+      "safety": "check",
+      "check": "libexample1 と example-libs を使うサービスが、外から届くかを確かめる。",
+      "opinion": "web1 の libexample1 と db1 の example-libs に、更新で直る CVE-0000-0001 が残っています。どちらも、直った版 1.0-2 がもう配られています。\nEPSS は 3% で、KEV には載っていません。攻撃に使われている兆しは今のところ見えませんが、2 台に共通するので先に直すのがよいと考えます。\n自動更新が 2 台とも動いていない可能性があります (推測)。",
+      "recommendation": "web1 で apt upgrade、db1 で dnf upgrade --security を行ってください。\n自動更新のタイマーが有効かも、2 台で見てください。"
+    },
+    {
+      "findings": ["8144f6c58cd9bf0d"],
+      "priority": "medium",
+      "title": "web1 の /var の使用率が 86% になった",
+      "cause": "まだ分からない。ログか、パッケージの控えが増えたと推測する。",
+      "safety": "check",
+      "check": "/var の中で、この 3 日に大きくなったフォルダを確かめる。",
+      "opinion": "/var は 74%、79%、86% と、毎日 5〜7 ポイントずつ増えています。同じ速さなら、2〜3 日で 100% になります。\nSSH の失敗と止めた通信の数はほぼ横ばいなので、攻撃のログで増えたとは考えにくいです。",
+      "recommendation": "web1 で du -xh --max-depth=2 /var を見て、増えている所を確かめてください。"
+    },
+    {
+      "findings": ["ecb27d22682f3ac3"],
+      "priority": "medium",
+      "title": "db1 に再起動が残っている",
+      "cause": "前に入れた別の更新 (カーネルなど) の後に、まだ再起動していない (推測)。",
+      "safety": "check",
+      "check": "再起動の後に、動いているカーネルが新しい版になったかを確かめる。",
+      "opinion": "前の報告には無かった所見です。再起動するまで、入れた更新の一部は効きません。",
+      "recommendation": "1 番の更新と一緒に、利用の少ない時間に再起動してください。"
+    },
+    {
+      "findings": ["d678e4212d1cb74d"],
+      "priority": "low",
+      "title": "web1 の nginx.conf が変わった",
+      "cause": "alice が、作業の記録にある設定の変更を行った。",
+      "safety": "safe",
+      "opinion": "/etc/nginx/nginx.conf が、前の報告から変わりました。\n作業の記録には、同じ日に alice がこのファイルを置き換えたとあります。その時間のログインは、いつもの 192.0.2.10 からの公開鍵だけでした。"
+    },
+    {
+      "findings": ["b6827aa1ffd4aff5", "53a4fc625577de80", "093dd4a461be31aa"],
+      "priority": "low",
+      "title": "web1 の自動遮断は、ポートを探す相手だけに効いている",
+      "cause": "インターネットからの、よくある走査を自動で止めた。",
+      "safety": "safe",
+      "opinion": "24 時間に 61 個のパケットを止め、7 つのアドレスを遮断しています。多い送信元は 198.51.100.23 で、SSH の失敗 35 回も同じ相手です。\nいつも使う 192.0.2.10 は、遮断の一覧に入っていません。"
+    }
+  ],
+  "handover_results": [
+    {"title": "db1 への見慣れないログイン", "status": "resolved", "result": "作業の記録で、送信元の 192.0.2.10 が管理者の固定のアドレスと確かめた。"},
+    {"title": "2 台のセキュリティ更新", "status": "carried", "result": "今回も 2 台とも残っている。"},
+    {"title": "web1 の /var の増え方", "status": "worse", "result": "79% から 86% に増え、警告のしきい値を超えた。"}
+  ],
+  "handover": [
+    {"since": "2026-01-13", "title": "2 台のセキュリティ更新", "check": "security_updates_pending と cve_update_pending が、2 台とも消えたかを見る。"},
+    {"since": "2026-01-14", "title": "web1 の /var の増え方", "check": "disk_high の使用率が下がったか、増えた原因が分かったかを見る。"},
+    {"since": "2026-01-15", "title": "db1 の再起動", "check": "reboot_required が消えたかを見る。"}
+  ]
+}

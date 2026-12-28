@@ -1,0 +1,40 @@
+# 読む Cargo.lock を、/etc/hell-audit/cargo/<名前>.lock のリンクで決める
+- name: 読む Cargo.lock を決めるフォルダ
+  ansible.builtin.file:
+    path: /etc/hell-audit/cargo
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: hellaudit_cargo_locks | length > 0
+
+- name: 今のリンクを調べる
+  ansible.builtin.find:
+    paths: /etc/hell-audit/cargo
+    patterns: "*.lock"
+    file_type: any
+  register: hellaudit_cargo_old
+
+# 持ち主と権限は書かない (書くと、リンク先の Cargo.lock のほうが変わる)
+- name: 読む Cargo.lock
+  ansible.builtin.file:
+    src: "{{ item.value }}"
+    dest: "/etc/hell-audit/cargo/{{ item.key }}.lock"
+    state: link
+    # 無くてもリンクは作る (agent が所見 cargo_lock_unreadable を出す)。ここで止めると、agent が入らない
+    force: true
+    follow: false
+  loop: "{{ hellaudit_cargo_locks | dict2items }}"
+  # 初めての --check では、まだフォルダが無い
+  ignore_errors: "{{ ansible_check_mode }}"
+  notify: 1 回集める
+
+- name: 読まなくなった Cargo.lock のリンクを消す
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ hellaudit_cargo_old.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when: (item.path | basename | splitext | first) not in hellaudit_cargo_locks
+  notify: 1 回集める

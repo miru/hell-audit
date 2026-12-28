@@ -1,0 +1,6 @@
+# hell-audit の role が置いたもの。手で変えても、次の実行で元に戻る (inventory に書く)
+# 書いていないモジュールは使う
+[modules]
+{% for id, on in hellaudit_modules_merged | dictsort %}
+{{ id }} = {{ on | string | lower }}
+{% endfor %}

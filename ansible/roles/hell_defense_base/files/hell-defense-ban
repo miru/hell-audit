@@ -1,0 +1,763 @@
+#!/usr/bin/python3 -I
+"""hell-defense-ban: Web の探査とポートの走査の遮断。繰り返す相手を、だんだん長く止める。
+
+webscan と portscan の role が、同じこのファイルを /usr/local/sbin/hell-defense-webscan-ban と
+hell-defense-portscan-ban に置き、同じ名前の service が、設定のファイルを引数にして動かす。root でない、
+その場限りのユーザーで動く (journald を読む systemd-journal のグループと、nft の集合に足す CAP_NET_ADMIN
+だけを持つ)。設定は /etc/hell-defense/webscan.json と portscan.json。どちらを動かすかは設定の source。
+
+遮断の長さ (どちらも):
+  1 回目は ban_seconds 秒。遮断が明けてから repeat_forget_days 日のうちにまた遮断するときは、2 回目、3 回目… は
+  repeat_ban_days の日数 (最後の値で頭打ち)。遮断の期限の前に届いたときは、人が外したものなので (誤検知かも
+  しれない)、1 回目に戻す。/24 ごとの遮断は、ほかの利用者も巻き込むので、繰り返しても延ばさない。
+
+webscan: nginx が印を付けた要求を数えて、inet hell_webscan に入れる。
+  nginx (hell-defense-webscan.conf) が journald に出した行のうち、nginx.service から出たもの
+  (_SYSTEMD_UNIT は journald がカーネルから受け取る値で、ほかのプロセスは偽れない) だけを読む。
+  行は「送信元 印 応答コード ポート "メソッド URI"」。URI は攻撃者が書けるので、クエリを除いたパスを、同じか違うかを
+  比べる数 (ハッシュ) にするだけで、ログにも控えにも出さない。印は probe、trap、bad、waf、attack と notfound (404)。
+  1 段目: 同じ送信元 (IPv6 は /64) が、次のどれかに届いた → ban4 か ban6
+          - window 秒の間の、印ごとの要求の数 (limits)
+          - ban_rules に書いた規則。書いていない規則は [webscan watch] に記録するだけ
+            probe_slow     slow_window 秒の間の、probe の違うパスの数
+            bad_slow       slow_window 秒の間の、bad の要求の数
+            notfound       window 秒の間の、notfound の違うパスの数
+            notfound_slow  slow_window 秒の間の、notfound の違うパスの数
+            net_slow       slow_window 秒の間の、同じ /24 の probe の違うパスの数 (いつも記録するだけ)
+  2 段目: 同じ /24 の違う送信元が、ban_seconds 秒の間に net_sources 件 1 段目で遮断された
+          → /24 を ban4n に (IPv4 だけ。net_sources が 0 なら使わない)
+  notfound の遮断は、悪意のあるページに読まされただけの人かもしれないので、いつも 1 回目の長さにし、ほかの遮断の
+  続けて何回目かにも、2 段目にも数えない。遮断したら数を 0 に戻す。
+
+portscan: 数えて 1 回目の遮断を入れるのは nftables の規則 (inet hell_portscan)。このスクリプトは、規則が
+  カーネルのログに書いた行を読み、2 回目からの遮断を長いものに入れ替える。止まっていても、規則の遮断は働く。
+  「[nft portscan ban]」は送信元 (IPv6 は /64)、「[nft portscan net]」は /24 (IPv6 は送信元と同じ /64)。
+
+遮断の控え (相手、続けて何回目か、始まりと終わりの時刻) を $STATE_DIRECTORY/bans.txt に残す。起動したときは
+控えから遮断を残りの時間で入れ直し、ban_seconds 秒 (webscan は slow_window 秒と長いほう) の分の journald を
+読み直して、控えに無い遮断を足し、途中までの数を数え直す。
+止まるときは、nft の集合にもう無い相手 (人が外したもの) を、外したものとして控えに書く。起動し直しても戻さず、
+それより前の要求も数えないように。
+
+ログ (journald。webscan のものは監査の webscan モジュールが、どちらも hell-mon が読む。要求の中身は出さない):
+  [webscan start] allow=<件数> probe>=<回数> ... window=<秒>s net>=<件数> ban=<秒>[,<2 回目の秒>...]
+                  slow=<秒>s probe_slow>=<数>:<ban|watch> ...
+  [webscan ban] SRC=<アドレスか /64> CLASS=<印> HITS=<回数> SECONDS=<遮断の秒> TIMES=<続けて何回目か>
+                (ban_rules の規則のときは、HITS の後に RULE=<規則> WINDOW=<数えた秒>)
+  [webscan watch] SRC=<アドレスか範囲> RULE=<規則> COUNT=<数> WINDOW=<数えた秒> ALSO=<yes|no>
+                  記録だけの規則に届いた。同じ相手は、数が 2 倍になるたびに書く。ALSO は、ほかの印も付いているか
+  [webscan net] SRC=<a.b.c.0/24> SOURCES=<件数> SECONDS=<遮断の秒>
+  [webscan restore] SRC=<アドレスか範囲> REMAINING=<秒> SECONDS=<遮断の秒>
+  [webscan skip] SRC=<アドレスか /64> REASON=<allow|private>  (同じ相手は 1 時間に 1 回まで)
+  [webscan error] <内容>
+portscan は同じ形の [portscan ...] で、CLASS、HITS、SOURCES と skip は無い。
+"""
+import collections
+import ipaddress
+import json
+import os
+import re
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+NFT = "/usr/sbin/nft"
+JOURNALCTL = "/usr/bin/journalctl"
+FAMILY = "inet"
+CLASSES = ("probe", "trap", "bad", "waf", "attack")
+NOTFOUND = "notfound"
+SLOW = ("probe", "bad", "notfound", "net")
+BAN_RULES = ("probe_slow", "bad_slow", "notfound", "notfound_slow")     # 遮断に使える規則
+MIN_REMAINING = 60      # 残りがこれより短い遮断は入れ直さない
+MAX_BAN = 2592000       # 遮断の長さの上限 (30 日)
+MAX_RECORDS = 65536     # 控えの上限 (nft の集合の大きさと同じ。超えたら古いものから捨てる)
+MAX_STEPS = 10
+DAY = 86400
+MAX_TRACKED = 30000     # 規則ごとに覚えておく印の上限 (超えたら、いちばん長く来ていない送信元から捨てる)
+MAX_TIMES = 8           # 1 つの送信元で覚えておくのは、しきい値のこの倍まで
+MAX_MESSAGE = 8192      # 行の、読む長さ。長い行も先頭だけは読む (飛ばすと、長い要求が数えられずに済む)
+MAX_LINE = 1 << 20      # journalctl の 1 行の上限。UTF-8 でない行は、1 バイトが 5 文字ほどになる
+MAX_REPLAY = 100000     # 起動のときに読み直す 404 の行の上限 (新しいほうから)
+SKIP_EVERY = 3600
+SAME_BAN = 60           # 同じ遮断の行が続けて出たとみなす秒 (portscan)
+SOURCE = "webscan"      # webscan か portscan。設定の source で決まる
+
+
+def log(kind, detail):
+    print(f"[{SOURCE} {kind}] {detail}", flush=True)
+
+
+def load_config(path):
+    """設定を読み、型と範囲を確かめる。おかしければ止まる (黙って既定の値で動かない)。"""
+    with open(path, encoding="utf-8") as fh:
+        raw = json.load(fh)
+
+    def number(name, low, high, value=None):
+        v = raw.get(name) if value is None else value
+        if not isinstance(v, int) or isinstance(v, bool) or not low <= v <= high:
+            raise ValueError(f"{name} must be an integer in {low}..{high}")
+        return v
+
+    if raw.get("source") not in ("webscan", "portscan"):
+        raise ValueError("source must be webscan or portscan")
+    ban_seconds = number("ban_seconds", 120, MAX_BAN)
+    repeat = raw.get("repeat_ban_days")
+    if not isinstance(repeat, list) or len(repeat) > MAX_STEPS:
+        raise ValueError(f"repeat_ban_days must be a list of at most {MAX_STEPS} integers")
+    lowest = -(-ban_seconds // DAY)
+    for v in repeat:
+        lowest = number("repeat_ban_days (each not shorter than the one before)", lowest, MAX_BAN // DAY, v)
+    allow_file = raw.get("allow_file")
+    if not isinstance(allow_file, str) or not allow_file.startswith("/"):
+        raise ValueError("allow_file must be an absolute path")
+    conf = {
+        "source": raw["source"],
+        "ban_seconds": ban_seconds,
+        "repeat_ban_days": repeat,
+        "repeat_forget_days": number("repeat_forget_days", 1, 365),
+        "allow_file": allow_file,
+    }
+    if conf["source"] == "portscan":
+        return conf
+
+    def limits(name, keys):
+        found = raw.get(name)
+        if not isinstance(found, dict) or sorted(found) != sorted(keys):
+            raise ValueError(f"{name} must have " + ", ".join(keys))
+        return {k: number(k, 1, 9999, found[k]) for k in keys}
+
+    rules = raw.get("ban_rules")
+    if not isinstance(rules, list) or any(r not in BAN_RULES for r in rules):
+        raise ValueError("ban_rules must be a list of " + ", ".join(BAN_RULES))
+    return {
+        **conf,
+        "window": number("window", 1, 99999),
+        "net_sources": number("net_sources", 0, 999),
+        "limits": limits("limits", CLASSES),
+        "slow_window": number("slow_window", 3600, 7 * DAY),
+        "slow_limits": limits("slow_limits", SLOW),
+        "notfound_limit": number("notfound_limit", 1, 9999),
+        "ban_rules": rules,
+    }
+
+
+def load_allow(path):
+    """allow.txt (1 行に 1 つの IP か CIDR。# の後ろはコメント)。"""
+    nets = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                item = line.split("#", 1)[0].strip()
+                if not item:
+                    continue
+                try:
+                    nets.append(ipaddress.ip_network(item, strict=False))
+                except ValueError:
+                    log("error", f"ignored an entry in {path} that is not an address")
+    except OSError as e:
+        log("error", f"cannot read {path}: {e.strerror}")
+    return nets
+
+
+class Records:
+    """遮断の控え。1 行に「相手 続けて何回目か 始まり 終わり」(時刻は秒)。同じ相手は後の行が正しい。
+    何回目かが 0 なら、人が外したもの (終わりは、外れているのを見た時刻)。負の数は、続けて何回目かに数えない遮断
+    (notfound) で、-1 ならその前に遮断は無く、-3 なら前の遮断は 2 回目だった。
+
+    1 件ごとに行を足し、増えたら書き直す (遮断のたびに全部を書かないため)。書けなくても遮断は続ける。
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.items = collections.OrderedDict()   # key -> (何回目か, 始まり, 終わり)。新しいものが後ろ
+        self.lines = 0
+        self.failed = False
+
+    @staticmethod
+    def parse(line):
+        """1 行を読む。このスクリプトが書く形でなければ ValueError。"""
+        name, times, start, end = line.decode("ascii").split(" ")
+        times, start, end = int(times), int(start), int(end)
+        if "/" in name:
+            key = ipaddress.ip_network(name)
+            if key.prefixlen != (24 if key.version == 4 else 64):
+                raise ValueError("unexpected range")
+        else:
+            key = ipaddress.IPv4Address(name)
+        if not key.is_global or start < 0 or not 0 <= end - start <= MAX_BAN:
+            raise ValueError("out of range")
+        return key, (times, start, end)
+
+    def load(self):
+        bad = 0
+        try:
+            with open(self.path, "rb") as fh:
+                for line in fh:
+                    try:
+                        key, item = self.parse(line.rstrip(b"\n"))
+                    except ValueError:
+                        bad += 1
+                        continue
+                    self.put(key, item)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log("error", f"cannot read the records: {e.strerror}")
+        if bad:
+            log("error", f"ignored {bad} records that cannot be read")
+        self.rewrite()
+
+    def seen(self, key):
+        """この相手の、もう数えた要求の終わりの時刻。"""
+        times, start, end = self.items.get(key, (1, 0, 0))
+        return start if times else end
+
+    def put(self, key, item):
+        self.items[key] = item
+        self.items.move_to_end(key)
+        if len(self.items) > MAX_RECORDS:
+            self.items.popitem(last=False)
+
+    def add(self, key, item):
+        self.put(key, item)
+        if self.lines > 2 * len(self.items) + 100:
+            self.rewrite()
+        else:
+            self.write(self.path, "a", [(key, item)])
+
+    def rewrite(self):
+        tmp = self.path + ".new"
+        if self.write(tmp, "w", self.items.items()):
+            try:
+                os.replace(tmp, self.path)
+            except OSError as e:
+                self.report(e)
+
+    def write(self, path, mode, items):
+        text = "".join(f"{k} {n} {start} {end}\n" for k, (n, start, end) in items)
+        try:
+            with open(path, mode, encoding="ascii") as fh:
+                fh.write(text)
+        except OSError as e:
+            self.report(e)
+            return False
+        self.lines = text.count("\n") + (self.lines if mode == "a" else 0)
+        self.failed = False
+        return True
+
+    def report(self, error):
+        # 書けないあいだ、遮断のたびには出さない
+        if not self.failed:
+            log("error", f"cannot write the records: {error.strerror}")
+        self.failed = True
+
+
+class Banner:
+    """webscan と portscan に共通: 遮断の長さを決め、nft に入れ、控えに書き、起動したときに戻す。"""
+
+    def __init__(self, conf, allow, nft_add, now=time.time, records=None):
+        self.conf = conf
+        self.allow = allow
+        self.nft_add = nft_add
+        self.now = now
+        self.records = records
+        self.lengths = [conf["ban_seconds"], *(d * DAY for d in conf["repeat_ban_days"])]
+        self.banned = {}                         # key -> 遮断した時刻
+
+    @staticmethod
+    def key_of(addr):
+        if addr.version == 6:
+            return ipaddress.ip_network(f"{addr}/64", strict=False)
+        return addr
+
+    @staticmethod
+    def place(key):
+        """入れる集合と、集合での書き方。"""
+        if isinstance(key, ipaddress.IPv4Network):
+            return "ban4n", key
+        return ("ban6", key.network_address) if key.version == 6 else ("ban4", key)
+
+    def allowed(self, key):
+        # IPv6 は /64 ごと止めるので、許可したアドレスと同じ /64 も止めない
+        net = ipaddress.ip_network(key)
+        return any(net.version == n.version and net.overlaps(n) for n in self.allow)
+
+    def skip_reason(self, addr, key):
+        if not addr.is_global:
+            return "private"
+        return "allow" if self.allowed(key) else None
+
+    def length(self, times):
+        return self.lengths[min(times, len(self.lengths)) - 1]
+
+    def times(self, key, when):
+        """この遮断が、続けて何回目か。"""
+        times, _, end = self.records.items.get(key, (0, 0, 0))
+        times = times if times >= 0 else -times - 1
+        # 期限の前に要求が届いたのは、人が外したから。nft は期限のわずかに前に外すので、少しの差は許す
+        came_back = end - MIN_REMAINING <= when <= end + self.conf["repeat_forget_days"] * DAY
+        return times + 1 if times and came_back else 1
+
+    def counted(self, key, when):
+        """読み直した行が、控えにある遮断 (人が外したときは、外した時刻) より前か、その遮断のあいだのものか。"""
+        times, _, end = self.records.items.get(key, (0, 0, 0))
+        # 遮断のあいだに届いたのは、表が空だったから (止まってから、起動して入れ直すまで)
+        return when <= self.records.seen(key) or (times != 0 and when < end - MIN_REMAINING)
+
+    def enter(self, key, when, replay, detail="", held=False, once=False):
+        """遮断する。held は、nftables の規則が 1 回目の長さでもう入れているとき。once は、延ばさず、
+        続けて何回目かにも数えないとき。入れられなければ False。"""
+        is_range = isinstance(key, ipaddress.IPv4Network)
+        times = 1 if is_range or once else self.times(key, when)
+        length = self.length(times)
+        remaining = int(length - (self.now() - when))
+        self.banned[key] = when
+        if remaining < MIN_REMAINING:
+            return True
+        if not (held and times == 1) and not self.nft_add(*self.place(key), remaining):
+            del self.banned[key]   # 次に届いたときに、もう一度試す
+            return False
+        if replay:
+            log("restore", f"SRC={key} REMAINING={remaining} SECONDS={length}")
+        elif is_range:
+            log("net", f"SRC={key} {detail}SECONDS={length}")
+        else:
+            log("ban", f"SRC={key} {detail}SECONDS={length} TIMES={times}")
+        self.records.add(key, (-self.times(key, when) if once else times, int(when), int(when) + length))
+        return True
+
+    def restore(self):
+        """控えから、期限の残っている遮断を入れ直す。"""
+        self.records.load()
+        now = self.now()
+        for key, (times, start, end) in list(self.records.items.items()):
+            if self.allowed(key):
+                del self.records.items[key]
+                continue
+            if times == 0:
+                continue
+            # 設定で短くしたときは、短いほうに合わせる
+            length = min(end - start, self.length(1 if isinstance(key, ipaddress.IPv4Network) else max(times, 1)))
+            self.records.items[key] = (times, start, start + length)
+            remaining = int(min(start + length - now, length))
+            if remaining >= MIN_REMAINING:
+                if not self.nft_add(*self.place(key), remaining):
+                    continue
+                self.banned[key] = start
+                log("restore", f"SRC={key} REMAINING={remaining} SECONDS={length}")
+            if times > 0:
+                self.restored(key, start, now)
+
+    def restored(self, key, start, now):
+        pass
+
+    def forget_lifted(self, nft_list):
+        """人が外した遮断を控えに書く。表が無いか読めないときは、外したとは言えないので変えない。"""
+        now = self.now()
+        held = {name: nft_list(name) for name in ("ban4", "ban6", "ban4n")}
+        for key, (times, start, end) in list(self.records.items.items()):
+            if times == 0 or end - now < MIN_REMAINING:
+                continue
+            name, elem = self.place(key)
+            if held[name] is not None and str(elem) not in held[name]:
+                self.records.items[key] = (0, start, max(start, int(now)))
+        self.records.rewrite()
+
+    def reread(self):
+        """起動したときに journald を読み直す秒。"""
+        return max(self.conf["ban_seconds"], self.conf.get("slow_window", 0))
+
+    def expire(self):
+        """古い記録を捨てる (メモリを増やし続けないため)。"""
+        now = self.now()
+        ban_seconds = self.conf["ban_seconds"]
+        for k in [k for k, t in self.banned.items() if now - t >= ban_seconds]:
+            del self.banned[k]
+        keep = max(self.conf["repeat_forget_days"] * DAY if self.conf["repeat_ban_days"] else 0, self.reread())
+        for k in [k for k, (_, _, end) in self.records.items.items() if now - end > keep]:
+            del self.records.items[k]
+
+
+class Entry:
+    """1 つの送信元について、規則が覚えていること。"""
+    __slots__ = ("values", "reported")
+
+    def __init__(self):
+        self.values = {}        # 違うパス (か要求) -> 最後の時刻。新しいものが後ろ
+        self.reported = 0       # 最後に記録したときの数
+
+
+class Rule:
+    """window 秒の間の、同じ相手の要求の数 (distinct なら、違うパスの数)。"""
+
+    def __init__(self, name, cls, window, limit, ban, distinct=True):
+        self.name, self.cls, self.window, self.limit = name, cls, window, limit
+        self.ban, self.distinct = ban, distinct
+        self.items = collections.OrderedDict()   # 相手 -> Entry。最近来たものが後ろ
+        self.total = 0                           # 覚えている印の数
+        self.full = 0                            # あふれたことを最後に知らせた時刻
+
+    def add(self, key, value, when):
+        """1 つ足して、今の数を返す。"""
+        entry = self.items.setdefault(key, Entry())
+        self.items.move_to_end(key)
+        values = entry.values
+        before = len(values)
+        values.pop(value, None)
+        values[value] = when
+        while when - values[first := next(iter(values))] > self.window or len(values) > self.limit * MAX_TIMES:
+            del values[first]
+        self.total += len(values) - before
+        if len(values) * 2 <= self.limit:
+            entry.reported = 0
+        return len(values)
+
+    def shrink(self):
+        """上限を超えていたら、いちばん長く来ていない相手から捨てる。捨てたら True。"""
+        dropped = False
+        while self.total > MAX_TRACKED:
+            self.drop(next(iter(self.items)))
+            dropped = True
+        return dropped
+
+    def drop(self, key):
+        if entry := self.items.pop(key, None):
+            self.total -= len(entry.values)
+
+    def expire(self, now):
+        for key in [k for k, e in self.items.items() if now - next(reversed(e.values.values())) > self.window]:
+            self.drop(key)
+
+
+class Webscan(Banner):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        conf = self.conf
+        window, slow, limits = conf["window"], conf["slow_window"], conf["slow_limits"]
+        ban = conf["ban_rules"].__contains__
+        # 遮断すると、そこで数えるのをやめるので、記録だけの net_slow を先に置く
+        self.net_slow = Rule("net_slow", "probe", slow, limits["net"], False)
+        self.rules = [
+            self.net_slow,
+            *(Rule(c, c, window, conf["limits"][c], True, distinct=False) for c in CLASSES),
+            Rule("probe_slow", "probe", slow, limits["probe"], ban("probe_slow")),
+            Rule("bad_slow", "bad", slow, limits["bad"], ban("bad_slow"), distinct=False),
+            Rule("notfound", NOTFOUND, window, conf["notfound_limit"], ban("notfound")),
+            Rule("notfound_slow", NOTFOUND, slow, limits["notfound"], ban("notfound_slow")),
+        ]
+        self.serial = 0                          # 要求の数で数えるときの、要求ごとに違う値
+        self.net_sources = {}                    # /24 -> {送信元: 遮断した時刻}
+        self.skipped = {}                        # key -> 最後に skip を出した時刻
+
+    def restored(self, key, start, now):
+        if isinstance(key, ipaddress.IPv4Address) and now - start < self.conf["ban_seconds"]:
+            net = ipaddress.ip_network(f"{key}/24", strict=False)
+            if start > self.records.seen(net):
+                self.net_sources.setdefault(net, {})[key] = start
+
+    def feed(self, message, when, replay):
+        """nginx の 1 行 (MESSAGE) を数える。"""
+        parts = message.split(" ", 4)
+        if len(parts) < 2 or parts[1] not in (*CLASSES, NOTFOUND):
+            return
+        try:
+            addr = ipaddress.ip_address(parts[0])
+        except ValueError:
+            return
+        if addr.version == 6 and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        cls = parts[1]
+        key = self.key_of(addr)
+        ban_seconds = self.conf["ban_seconds"]
+        if key in self.banned and when - self.banned[key] < ban_seconds:
+            return
+        if replay and self.counted(key, when):
+            return
+        reason = self.skip_reason(addr, key)
+        if reason:
+            # 404 は、許可した相手にもふつうに出る
+            if cls != NOTFOUND and not replay and when - self.skipped.get(key, 0) >= SKIP_EVERY:
+                self.skipped[key] = when
+                log("skip", f"SRC={key} REASON={reason}")
+            return
+        self.serial += 1
+        # 「"メソッド URI"」のパス。URI は JSON の形でエスケープされているが、比べるだけなので戻さない。
+        # hash() は起動のたびに変わる鍵つきなので、同じ値になる違うパスは作れない
+        path = hash(parts[4].partition(" ")[2].partition("?")[0]) if len(parts) > 4 else 0
+        for rule in self.rules:
+            if rule.cls != cls:
+                continue
+            subject = key
+            if rule is self.net_slow:
+                if key.version != 4:
+                    continue
+                subject = ipaddress.ip_network(f"{key}/24", strict=False)
+            count = rule.add(subject, path if rule.distinct else self.serial, when)
+            if rule.shrink() and not replay and when - rule.full >= SKIP_EVERY:
+                rule.full = when
+                log("error", f"too many sources to count for {rule.name}; dropped the oldest")
+            if count < rule.limit:
+                continue
+            if not rule.ban:
+                self.watch(rule, subject, count, replay)
+                continue
+            detail = f"CLASS={cls} HITS={count} "
+            if rule.name not in CLASSES:
+                detail += f"RULE={rule.name} WINDOW={rule.window} "
+            once = cls == NOTFOUND
+            if self.enter(key, when, replay, detail, once=once):
+                # 遮断が明けてから、前の印だけでまた遮断しないように
+                for r in self.rules:
+                    r.drop(key)
+                if not once and key.version == 4 and self.conf["net_sources"] > 0:
+                    self.second_stage(key, when, replay)
+                return
+
+    def watch(self, rule, subject, count, replay):
+        """記録だけの規則に届いた。同じ相手は、数が 2 倍になるたびに書く。"""
+        entry = rule.items.get(subject)
+        if entry is None or count < 2 * entry.reported:
+            return
+        entry.reported = count
+        if replay:      # 起動の前の分は、もう書いてある
+            return
+        also = ""
+        if rule is not self.net_slow:
+            others = any(subject in r.items for r in self.rules if r.cls not in (rule.cls, NOTFOUND))
+            also = f" ALSO={'yes' if others else 'no'}"
+        log("watch", f"SRC={subject} RULE={rule.name} COUNT={count} WINDOW={rule.window}{also}")
+
+    def second_stage(self, addr, when, replay):
+        ban_seconds = self.conf["ban_seconds"]
+        net = ipaddress.ip_network(f"{addr}/24", strict=False)
+        if net in self.banned and when - self.banned[net] < ban_seconds:
+            return
+        if self.allowed(net):
+            return
+        srcs = self.net_sources.setdefault(net, {})
+        srcs[addr] = when
+        for a in [a for a, t in srcs.items() if when - t >= ban_seconds]:
+            del srcs[a]
+        if len(srcs) < self.conf["net_sources"]:
+            return
+        if self.enter(net, when, replay, f"SOURCES={len(srcs)} "):
+            del self.net_sources[net]
+
+    def expire(self):
+        super().expire()
+        now = self.now()
+        for k in [k for k, t in self.skipped.items() if now - t >= SKIP_EVERY]:
+            del self.skipped[k]
+        for net in list(self.net_sources):
+            srcs = self.net_sources[net]
+            for a in [a for a, t in srcs.items() if now - t >= self.conf["ban_seconds"]]:
+                del srcs[a]
+            if not srcs:
+                del self.net_sources[net]
+        for rule in self.rules:
+            rule.expire(now)
+
+
+class Portscan(Banner):
+    @staticmethod
+    def place(key):
+        name, elem = Banner.place(key)
+        return name, key.network_address if name == "ban4n" else elem   # この表の ban4n は、範囲でなく先頭のアドレス
+
+    # SRC= より前 (接頭辞、IN=、OUT=、MAC=) に、送信元が書けるものは無い
+    LINE = re.compile(r"\[nft portscan (ban|net)\] .*? ?SRC=([0-9A-Fa-f.:]{2,45}) ")
+
+    def feed(self, message, when, replay):
+        """nftables の規則が遮断したときの、カーネルの 1 行。"""
+        m = self.LINE.match(message)
+        if not m:
+            return
+        try:
+            addr = ipaddress.ip_address(m[2])
+        except ValueError:
+            return
+        key = self.key_of(addr)
+        if m[1] == "net" and addr.version == 4:
+            key = ipaddress.ip_network(f"{addr}/24", strict=False)
+        if self.skip_reason(addr, key) or when - self.banned.get(key, 0) < SAME_BAN:
+            return
+        if replay and self.counted(key, when):
+            return
+        # IPv6 の net は、送信元と同じ /64 なので、ban と同じに扱う (規則は ban6n に入れるので、ban6 にも入れる)
+        self.enter(key, when, replay, held=not replay and not (m[1] == "net" and addr.version == 6))
+
+
+def nft(*args, text=None):
+    """nft を動かし、うまくいけば出力を返す。シェルは通さない。"""
+    try:
+        p = subprocess.run([NFT, *args], input=text, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log("error", f"nft failed: {type(e).__name__}")
+        return None
+    if p.returncode != 0:
+        detail = "".join(c if c.isprintable() else "?" for c in p.stderr.strip()[:300])
+        log("error", f"nft: {detail}")
+        return None
+    return p.stdout
+
+
+def nft_add(set_name, elem, seconds):
+    # elem は ipaddress のオブジェクト (外から来た文字列をそのまま渡さない)
+    where = f"element {FAMILY} hell_{SOURCE} {set_name}"
+    add = f"add {where} {{ {elem} timeout {int(seconds)}s }}\n"
+    if set_name == "ban4n":     # 長さはいつも同じなので、もうあればそのままでよい
+        return nft("-f", "-", text=add) is not None
+    # もうある要素は、足しても期限が変わらないので、消して入れ直す (1 回にまとめるので、遮断は途切れない)
+    return nft("-f", "-", text=f"{add}delete {where} {{ {elem} }}\n{add}") is not None
+
+
+def nft_table():
+    """表の番号。作り直されると変わる。"""
+    try:
+        tables = [o["table"] for o in json.loads(nft("-a", "-j", "list", "tables") or "")["nftables"] if "table" in o]
+        return next(t["handle"] for t in tables if (t["family"], t["name"]) == (FAMILY, f"hell_{SOURCE}"))
+    except (ValueError, KeyError, TypeError, StopIteration):
+        return None
+
+
+def parse_set(text):
+    """nft -j list set の答えから、要素の書き方の一覧。読めなければ None。"""
+    try:
+        found = [o["set"] for o in json.loads(text)["nftables"] if "set" in o]
+        out = []
+        for e in found[0].get("elem", []):
+            if isinstance(e, dict) and "elem" in e:
+                e = e["elem"]["val"]
+            out.append(f"{e['prefix']['addr']}/{e['prefix']['len']}" if isinstance(e, dict) else e)
+        return out
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def nft_list(set_name):
+    text = nft("-j", "list", "set", FAMILY, f"hell_{SOURCE}", set_name)
+    return set(found) if text is not None and (found := parse_set(text)) is not None else None
+
+
+# 読む行の条件。どれも journald が付ける値で、ほかのプロセスは偽れない (webscan の印の名前だけは絞り込みのため)
+JOURNAL = {"webscan": {"_SYSTEMD_UNIT": "nginx.service", "SYSLOG_IDENTIFIER": "webscan"},
+           "portscan": {"_TRANSPORT": "kernel"}}
+
+
+# 読み方を分けるもの。先に書いたほうを先に読む。404 は、危険な印より重さ (priority) を下げて書かれている。
+# 404 を大量に起こす相手がいても、危険な印を数えるのも、起動のときの読み直しも、遅れないように。
+# 2 つ目は、起動のときに読み直す行の上限
+STREAMS = {"webscan": ((("-p", "info"), None), (("-p", "debug..debug"), MAX_REPLAY)), "portscan": (((), None),)}
+
+
+def parse_entry(line, want):
+    """journalctl -o json の 1 行から、本文の先頭と時刻。読む行でなければ None。"""
+    try:
+        entry = json.loads(line)
+        when = int(entry["__REALTIME_TIMESTAMP"]) / 1e6
+        # 念のため、絞り込みの条件をもう一度確かめる
+        if any(entry.get(k) != v for k, v in want.items()):
+            return None
+        msg = entry.get("MESSAGE")
+        # UTF-8 でない本文は、バイトの列で出る。飛ばすと、要求に 1 バイト足すだけで数えられずに済む
+        if isinstance(msg, list):
+            msg = bytes(msg).decode("utf-8", "replace")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return (msg[:MAX_MESSAGE], when) if isinstance(msg, str) else None
+
+
+def journal_command(want, since, extra):
+    # --boot=all: -f は、-b が無いと今の起動の分だけを読む。再起動の前の遮断も入れ直すため
+    return [JOURNALCTL, "--boot=all", "-q", "-o", "json", "--no-pager", "--all", f"--since=@{int(since)}",
+            "--output-fields=" + ",".join(["MESSAGE", *want]), *(f"{k}={v}" for k, v in want.items()), *extra]
+
+
+def latest(want, since, extra, most):
+    """since からの行が most より多いとき、新しいほうの most 行の始まりの時刻。
+
+    -f と -n は一緒に使わない。当たる行がまだ無いと、journalctl は後から来た行を落とす (systemd 259 で確認)。
+    """
+    with subprocess.Popen([*journal_command(want, since, extra), "-n", str(most)],
+                          stdout=subprocess.PIPE, stdin=subprocess.DEVNULL) as proc:
+        found = parse_entry(proc.stdout.readline(MAX_LINE), want)
+        proc.kill()
+    return max(since, found[1]) if found else since
+
+
+def journal_lines(since):
+    """nginx (webscan) かカーネル (portscan) が出した行を、since から読み続ける。"""
+    want = JOURNAL[SOURCE]
+    procs = [subprocess.Popen([*journal_command(want, latest(want, since, extra, most) if most else since, extra), "-f"],
+                              stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+             for extra, most in STREAMS[SOURCE]]
+    rest = [b""] * len(procs)
+    try:
+        with selectors.DefaultSelector() as ready:
+            for n, proc in enumerate(procs):
+                ready.register(proc.stdout, selectors.EVENT_READ, n)
+            while True:
+                n = min(key.data for key, _ in ready.select())
+                chunk = os.read(procs[n].stdout.fileno(), 65536)
+                if not chunk:
+                    raise SystemExit(f"[{SOURCE} error] journalctl exited ({procs[n].wait()})")
+                *lines, rest[n] = (rest[n] + chunk).split(b"\n")
+                if len(rest[n]) > MAX_LINE:
+                    rest[n] = b""       # 残りは JSON として読めないので、次の行の終わりで捨てられる
+                for line in lines:
+                    if found := parse_entry(line, want):
+                        yield found
+    finally:
+        for proc in procs:
+            proc.kill()
+
+
+def main():
+    global SOURCE
+    start = time.time()
+    try:
+        path = sys.argv[1]
+        conf = load_config(path)
+    except (OSError, ValueError, IndexError) as e:
+        raise SystemExit(f"[hell-defense-ban error] cannot use the configuration: {e}")
+    SOURCE = conf["source"]
+    allow = load_allow(conf["allow_file"])
+    # nft を操作できるかを最初に確かめる (TEST-NET-1 のアドレスを 1 秒だけ入れる)
+    if not nft_add("ban4", ipaddress.ip_address("192.0.2.0"), 1):
+        raise SystemExit(f"[{SOURCE} error] cannot add to the nft set inet hell_{SOURCE} ban4")
+    table = nft_table()
+    # systemd の StateDirectory= が作り、場所を渡す
+    records = Records(os.path.join(os.environ["STATE_DIRECTORY"], "bans.txt"))
+    banner = {"webscan": Webscan, "portscan": Portscan}[SOURCE](conf, allow, nft_add, records=records)
+    counting = slow = ""
+    if SOURCE == "webscan":
+        limits = " ".join(f"{c}>={conf['limits'][c]}" for c in CLASSES)
+        counting = f"{limits} window={conf['window']}s net>={conf['net_sources']} "
+        slow = " ".join(f"{r.name}>={r.limit}:{'ban' if r.ban else 'watch'}"
+                        for r in banner.rules if r.name not in CLASSES)
+        slow = f" slow={conf['slow_window']}s {slow}"
+    log("start", f"allow={len(allow)} {counting}ban={','.join(map(str, banner.lengths))}{slow}")
+    banner.restore()
+    restored = time.time()      # ここまでに届いた行は、表に遮断が無いあいだのもの
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    last_expire = start
+    try:
+        for msg, when in journal_lines(start - banner.reread()):
+            banner.feed(msg, when, replay=when < restored)
+            now = time.time()
+            if now - last_expire > 300:
+                banner.expire()
+                last_expire = now
+    finally:
+        # 表が作り直されていたら (portscan の読み込み直し)、無いのは人が外したからではない
+        same = table is not None and nft_table() == table
+        banner.forget_lifted(nft_list if same else lambda _: None)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)

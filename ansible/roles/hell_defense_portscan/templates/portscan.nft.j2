@@ -1,0 +1,83 @@
+#!/usr/sbin/nft -f
+# hell-defense: ポートの走査の遮断 (Ansible が置く。手で変えない)。
+# このテーブルだけを作り直すので、ufw、firewalld、ほかの遮断には触らない。
+# 読み直すと集合は空になり、遮断中の相手は hell-defense-portscan-ban.service が控えから戻す
+{% set exact = helldef_portscan_exempt_interfaces | reject('search', '\*$') | list %}
+{% set prefix = helldef_portscan_exempt_interfaces | select('search', '\*$') | list %}
+{% set v4 = helldef_allow_all | reject('search', ':') | list %}
+{% set v6 = helldef_allow_all | select('search', ':') | list %}
+table inet hell_portscan
+delete table inet hell_portscan
+
+table inet hell_portscan {
+	# 遮断しない相手 (/etc/hell-defense/allow.txt と同じ)
+	set allow4 { type ipv4_addr; flags interval; auto-merge;{% if v4 %} elements = { {{ v4 | join(', ') }} };{% endif %} }
+	set allow6 { type ipv6_addr; flags interval; auto-merge;{% if v6 %} elements = { {{ v6 | join(', ') }} };{% endif %} }
+
+	# 1 段目: 送信元、プロトコル、ポートの組を見たか (送り直しを 1 回と数える)
+	set seen4 { typeof ip saddr . meta l4proto . th dport; flags dynamic, timeout; timeout 1m; size 65536; }
+	set seen6 { typeof ip6 saddr . meta l4proto . th dport; flags dynamic, timeout; timeout 1m; size 65536; }
+	# 1 段目: 送信元ごとの速さ (3/分、バースト 3 → 短い間の 4 回目で超える)
+	set cand4 { type ipv4_addr; flags dynamic, timeout; timeout 2m; size 65536; }
+	set cand6 { type ipv6_addr; flags dynamic, timeout; timeout 2m; size 65536; }
+	# 1 段目: 遮断中の送信元 (IPv6 は /64)
+	set ban4 { type ipv4_addr; flags dynamic, timeout; timeout {{ helldef_portscan_ban_hours | int }}h; size 65536; }
+	set ban6 { type ipv6_addr; flags dynamic, timeout; timeout {{ helldef_portscan_ban_hours | int }}h; size 65536; }
+
+	# 2 段目: まとまり、プロトコル、ポートの組を見たか (1 時間)
+	set seen4n { type ipv4_addr . inet_proto . inet_service; flags dynamic, timeout; timeout 1h; size 65536; }
+	set seen6n { type ipv6_addr . inet_proto . inet_service; flags dynamic, timeout; timeout 1h; size 65536; }
+	# 2 段目: まとまりごとの速さ (1/時、バースト 5)
+	set cand4n { type ipv4_addr; flags dynamic, timeout; timeout 6h; size 65536; }
+	set cand6n { type ipv6_addr; flags dynamic, timeout; timeout 6h; size 65536; }
+	# 2 段目: 遮断中のまとまり (IPv4 は /24、IPv6 は /64)
+	set ban4n { type ipv4_addr; flags dynamic, timeout; timeout {{ helldef_portscan_ban_hours | int }}h; size 65536; }
+	set ban6n { type ipv6_addr; flags dynamic, timeout; timeout {{ helldef_portscan_ban_hours | int }}h; size 65536; }
+
+	chain input {
+		type filter hook input priority filter - 8; policy accept;
+
+{% if exact %}
+		iifname { {{ exact | map('regex_replace', '^(.*)$', '"\\1"') | join(', ') }} } return
+{% endif %}
+{% for p in prefix %}
+		iifname "{{ p }}" return
+{% endfor %}
+		ct state established,related return
+
+		ip saddr @allow4 return
+		ip6 saddr @allow6 return
+
+		ip saddr @ban4 counter drop
+		ip6 saddr & ffff:ffff:ffff:ffff:: @ban6 counter drop
+		ip saddr & 255.255.255.0 @ban4n counter drop
+		ip6 saddr & ffff:ffff:ffff:ffff:: @ban6n counter drop
+
+		meta pkttype != host return
+		meta l4proto { icmp, ipv6-icmp } return
+		meta l4proto != { tcp, udp } return
+{% if helldef_portscan_open_tcp %}
+		tcp dport { {{ helldef_portscan_open_tcp | map('int') | join(', ') }} } return
+{% endif %}
+{% if helldef_portscan_open_udp %}
+		udp dport { {{ helldef_portscan_open_udp | map('int') | join(', ') }} } return
+{% endif %}
+
+		# ここから先は、公開していないポートへの新しい接続
+		# 1 段目
+		ip saddr . meta l4proto . th dport @seen4 return
+		ip6 saddr . meta l4proto . th dport @seen6 return
+		meta nfproto ipv4 add @seen4 { ip saddr . meta l4proto . th dport }
+		meta nfproto ipv6 add @seen6 { ip6 saddr . meta l4proto . th dport }
+		meta nfproto ipv4 update @cand4 { ip saddr limit rate over 3/minute burst 3 packets } add @ban4 { ip saddr } log prefix "[nft portscan ban] " level info counter drop
+		meta nfproto ipv6 update @cand6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 3/minute burst 3 packets } add @ban6 { ip6 saddr & ffff:ffff:ffff:ffff:: } log prefix "[nft portscan ban] " level info counter drop
+
+		# 2 段目
+		ip saddr & 255.255.255.0 . meta l4proto . th dport @seen4n return
+		ip6 saddr & ffff:ffff:ffff:ffff:: . meta l4proto . th dport @seen6n return
+		meta nfproto ipv4 add @seen4n { ip saddr & 255.255.255.0 . meta l4proto . th dport }
+		meta nfproto ipv6 add @seen6n { ip6 saddr & ffff:ffff:ffff:ffff:: . meta l4proto . th dport }
+		meta nfproto ipv4 update @cand4n { ip saddr & 255.255.255.0 limit rate over 1/hour burst 5 packets } add @ban4n { ip saddr & 255.255.255.0 } log prefix "[nft portscan net] " level info counter drop
+		meta nfproto ipv6 update @cand6n { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 1/hour burst 5 packets } add @ban6n { ip6 saddr & ffff:ffff:ffff:ffff:: } log prefix "[nft portscan net] " level info counter drop
+	}
+}

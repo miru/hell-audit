@@ -1,0 +1,32 @@
+# agent の設定のサンプル。サーバーの /etc/hell-audit/agent.toml に置く (root の持ち物、0644)。
+#
+# Ansible で配るときは、このファイルは要らない。inventory の hellaudit_modules と
+# hellaudit_host_modules から role が作る (ansible/inventories/example-basic)。手で入れるときだけ使う。
+#
+# 書き方: "#" のすぐ後ろに文字がある行が設定。"#" を消すと効く。
+# 確かめ方: hell-audit-agent check-config agent.toml
+# ファイルが無いか、何も書いていなければ、全部のモジュールを使う。
+
+[modules]
+# 標準添付のモジュール。false にすると、集めない。書いていないものは使う
+# (対象のソフトが入っていないサーバーでは、true でも何もしない)。
+# コアのモジュール (host、updates、ports など) は切れない。書くとエラーになる
+
+# ファイルの変化 (AIDE)
+#aide = true
+# 自分でビルドした Rust のプログラムの依存
+#cargo = true
+# certbot の証明書の期限
+#certs = true
+# Docker のコンテナとイメージ
+#docker = true
+# lynis による設定の点検 (時間がかかる)
+#lynis = true
+# ModSecurity (WAF) の記録
+#modsecurity = true
+# nginx の設定とアクセスログ
+#nginx = true
+# Tailscale の状態
+#tailscale = true
+# Web の探査の自動遮断 (防御の role の webscan)
+#webscan = true

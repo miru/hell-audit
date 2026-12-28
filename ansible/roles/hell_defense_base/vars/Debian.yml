@@ -1,0 +1,60 @@
+# Ubuntu (Debian 系) の値。防御の role は、この名前だけを使い、OS ごとの違いをここに集める (D46)
+helldef_os:
+  family: Debian
+  # 部品の名前とパッケージ。空の部品は、この OS では使えない
+  packages:
+    auditd: [auditd]
+    nftables: [nftables]
+    ufw: [ufw]
+    firewalld: [firewalld]
+    nginx: [nginx]
+    modsecurity: [libnginx-mod-http-modsecurity]
+    restic: [restic]
+    auto_updates: [unattended-upgrades]
+    selinux_tools: []
+  epel: []
+  # ホストのファイアウォール (helldef_firewall_rules を入れる先)
+  host_firewall: ufw
+  # ホストのファイアウォールが、止めた通信をカーネルのログに残すときの接頭辞 (scanblock が学ぶ)
+  block_log_prefixes: ["[UFW BLOCK] "]
+  # 起動オプションの変え方: /etc/default/grub.d に置いて update-grub
+  kernel_args: grub_d
+  # 入っているパッケージの一覧を書くコマンド (バックアップに入れる)
+  package_lists:
+    - {name: dpkg-selections.txt, argv: [dpkg, --get-selections]}
+    - {name: apt-manual.txt, argv: [apt-mark, showmanual]}
+    - {name: versions.tsv, argv: [dpkg-query, -W, "-f=${Package}\t${Version}\n"]}
+  # Web サーバーのユーザー (auditd の web_exec)
+  web_user: www-data
+  # sshd がログインごとに動かすプログラム (auditd の ssh の除外)。無い版もある
+  sshd_session: /usr/lib/openssh/sshd-session
+  nginx_conf_d: /etc/nginx/conf.d
+  nginx_modules: /usr/lib/nginx/modules
+  # nginx の設定に入っている unicode の対応表 (ModSecurity が読む)
+  unicode_mapping: /etc/nginx/unicode.mapping
+  # ModSecurity の nginx のモジュールを読み込む設定 (パッケージが置く)
+  modsecurity_module_conf: /etc/nginx/modules-enabled/50-mod-http-modsecurity.conf
+  # ModSecurity の監査ログのフォルダに付ける SELinux の型。空なら付けない
+  modsecurity_log_selinux_type: ""
+  # パッケージの自動更新 (helldef_updates)。config はこの role だけのファイル
+  updates:
+    timer: apt-daily-upgrade.timer
+    service: apt-daily-upgrade.service
+    other_timers: []
+    # 50unattended-upgrades などより後に読ませる (後の値が勝つ)
+    config: /etc/apt/apt.conf.d/90hell-defense-updates
+    config_template: apt.conf.j2
+    service_template: apt-service.conf.j2
+  # sshd のサービスと、sshd -t が要るフォルダ (helldef_lynis)
+  ssh: {service: ssh.service, run_dir: /run/sshd}
+  # nginx の TLS 1.2 の暗号 (helldef_lynis)。鍵交換は ECDHE、暗号は AEAD だけ
+  nginx_ciphers: "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"
+  # root だけが読めればよい設定 (helldef_lynis)。cron.allow と at.deny などは、root でない crontab と at が読むので入れない
+  private_files:
+    - /etc/crontab
+    - /etc/cron.d
+    - /etc/cron.hourly
+    - /etc/cron.daily
+    - /etc/cron.weekly
+    - /etc/cron.monthly
+    - /etc/ssh/sshd_config

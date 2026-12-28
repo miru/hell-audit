@@ -1,0 +1,6 @@
+# hell-defense: nginx の ModSecurity を有効にする。http { } の中で読まれ、全部のサーバーに効く。
+# Ansible (hell_defense_modsecurity) が置く。手で書き換えない。ルールと設定は /etc/hell-defense/modsecurity/。
+# 止めた要求の応答: {{ helldef_modsecurity_block_status }} = CRS の異常スコア{% if helldef_modsecurity_critical_status | int > 0 %}、{{ helldef_modsecurity_critical_status }} = 重大な攻撃 (応答を返さずに切る){% endif %}。
+# hell_defense_webscan は、これに印を付けて遮断する。モジュールはパッケージの {{ helldef_os.modsecurity_module_conf }} が読み込む
+modsecurity on;
+modsecurity_rules_file /etc/hell-defense/modsecurity/main.conf;

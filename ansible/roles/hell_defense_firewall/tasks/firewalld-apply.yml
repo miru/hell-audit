@@ -1,0 +1,128 @@
+# firewalld.yml から: 規則を入れる・外す。firewalld が止まっているときは present だけ
+# 止まっている firewalld を動かすと、区画に無い SSH はその場で閉じる
+- name: 動かしても SSH に入れるか
+  ansible.builtin.assert:
+    that: >-
+      helldef_fw_add | map(attribute='port') | map('string') | select('eq', helldef_firewall_ssh_port | string) | list | length > 0
+      or (helldef_firewall_ssh_port | int == 22 and helldef_fw_offline.stdout | default('') is search('(?m)^\s*services:.*\bssh\b'))
+      or helldef_fw_offline.stdout | default('') is search('(?m)^\s*ports:.*\b' ~ helldef_firewall_ssh_port ~ '/tcp\b')
+    fail_msg: >-
+      firewalld は止まっていて、区画に SSH ({{ helldef_firewall_ssh_port }}/tcp) が無い。動かすとすぐに入れなくなるので、
+      helldef_firewall_rules に SSH の規則を書く (確かめないなら helldef_firewall_ssh_port: 0)
+    quiet: true
+  when: not helldef_fw_active and helldef_firewall == 'present' and helldef_firewall_ssh_port | int > 0
+
+- name: 安全装置
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: arm
+  when: not ansible_check_mode
+  vars:
+    guard_name: firewall
+    guard_prepare: |
+      rm -rf /var/lib/hell-defense/rollback/firewall
+      mkdir -m 0700 /var/lib/hell-defense/rollback/firewall
+      cp -a /etc/firewalld /var/lib/hell-defense/rollback/firewall/firewalld
+    guard_script: |
+      rm -rf /etc/firewalld
+      cp -a /var/lib/hell-defense/rollback/firewall/firewalld /etc/firewalld
+      restorecon -R /etc/firewalld 2>/dev/null
+      {% if helldef_fw_active %}
+      firewall-cmd --reload
+      {% else %}
+      systemctl disable --now firewalld
+      {% endif %}
+
+- name: firewalld を動かす
+  ansible.builtin.systemd_service:
+    name: firewalld
+    enabled: true
+    state: started
+  when: helldef_firewall == 'present'
+
+- name: 区画
+  ansible.builtin.command:
+    argv: [firewall-cmd, --get-default-zone]
+  register: helldef_fw_default_zone
+  changed_when: false
+  check_mode: false
+  when: helldef_firewall_zone | length == 0 and not (ansible_check_mode and not helldef_fw_active)
+
+- name: 区画 (覚える)
+  ansible.builtin.set_fact:
+    helldef_fw_zone: "{{ helldef_firewall_zone if helldef_firewall_zone | length > 0 else helldef_fw_default_zone.stdout | default('public') }}"
+
+# 送信元を絞らない規則は port、絞る規則は rich rule にする。範囲は 8000-8010 の書き方
+- name: 規則の一覧を空にする
+  ansible.builtin.set_fact:
+    helldef_fw_items: []
+
+- name: 規則を firewalld の書き方にする
+  ansible.builtin.set_fact:
+    helldef_fw_items: >-
+      {{ helldef_fw_items + [{
+           'add': item.add,
+           'kind': 'port' if src == 'any' else 'rich-rule',
+           'value': (port ~ '/' ~ proto) if src == 'any' else
+                    ('rule family="' ~ ('ipv6' if ':' in src else 'ipv4') ~ '" source address="' ~ src
+                     ~ '" port port="' ~ port ~ '" protocol="' ~ proto ~ '" accept')}] }}
+  loop: >-
+    {{ (helldef_fw_add | map('combine', {'add': true}) | list)
+       + (helldef_fw_del | map('combine', {'add': false}) | list) }}
+  loop_control:
+    label: "{{ item.port }}/{{ item.proto | default('tcp') }} {{ item.from | default('any') }}"
+  vars:
+    src: "{{ item.from | default('any') | string }}"
+    port: "{{ item.port | string | replace(':', '-') }}"
+    proto: "{{ item.proto | default('tcp') }}"
+
+- name: 今あるか
+  ansible.builtin.command:
+    argv: [firewall-cmd, --permanent, "--zone={{ helldef_fw_zone }}", "--query-{{ item.kind }}={{ item.value }}"]
+  loop: "{{ helldef_fw_items }}"
+  register: helldef_fw_query
+  changed_when: false
+  failed_when: helldef_fw_query.rc not in [0, 1]
+  check_mode: false
+  when: not (ansible_check_mode and not helldef_fw_active)
+
+- name: 規則を足す・外す
+  ansible.builtin.command:
+    argv:
+      - firewall-cmd
+      - --permanent
+      - "--zone={{ helldef_fw_zone }}"
+      - "--{{ 'add' if item.item.add else 'remove' }}-{{ item.item.kind }}={{ item.item.value }}"
+  loop: "{{ helldef_fw_query.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.value }}"
+  # 足すものは無いとき (1)、外すものはあるとき (0) だけ
+  when: item.rc is defined and (item.rc == 1) == item.item.add
+  register: helldef_fw_changed
+
+- name: 止めた通信の記録
+  ansible.builtin.command:
+    argv: [firewall-cmd, --get-log-denied]
+  register: helldef_fw_log
+  changed_when: false
+  check_mode: false
+  when: helldef_firewall == 'present' and not (ansible_check_mode and not helldef_fw_active)
+
+- name: 止めた通信の記録を変える (読み直しも含む)
+  ansible.builtin.command:
+    argv: [firewall-cmd, "--set-log-denied={{ helldef_firewall_log_firewalld }}"]
+  when: helldef_fw_log.stdout is defined and helldef_fw_log.stdout != helldef_firewall_log_firewalld
+
+- name: 読み直す
+  ansible.builtin.command:
+    argv: [firewall-cmd, --reload]
+  when: helldef_fw_changed is changed
+
+- name: 確かめる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: confirm
+  when: not ansible_check_mode
+  vars:
+    guard_name: firewall
+    guard_check: [firewall-cmd, --state]

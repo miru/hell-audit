@@ -1,0 +1,127 @@
+- name: 配る実行ファイルを作る
+  ansible.builtin.include_tasks: build.yml
+  when: hellaudit_agent_src | length == 0
+
+- name: 配る実行ファイルを調べる
+  ansible.builtin.stat:
+    path: "{{ hellaudit_src_path }}"
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  register: hellaudit_src
+
+- name: SHA-256 が合っているか
+  ansible.builtin.assert:
+    that:
+      - hellaudit_src.stat.exists
+      - hellaudit_agent_src | length == 0 or hellaudit_src.stat.checksum == hellaudit_agent_sha256
+    fail_msg: "{{ hellaudit_src_path }} が無いか、SHA-256 が hellaudit_agent_sha256 と違う"
+    quiet: true
+
+- name: 送る部分を入れる
+  ansible.builtin.include_tasks: send.yml
+  when: hellaudit_receive_url | length > 0
+
+# 報告はサーバーの弱い所の一覧でもあるので、root だけが読めるようにする。
+# 送るときは、送るユーザーにも読ませる (書き換えはできない)
+- name: 報告を置くフォルダ
+  ansible.builtin.file:
+    path: /var/lib/hell-audit
+    state: directory
+    owner: root
+    group: "{{ 'hell-audit' if hellaudit_receive_url else 'root' }}"
+    mode: "{{ '2750' if hellaudit_receive_url else '0700' }}"
+  # 初めて送るようにするときの --check では、まだグループが無い
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: 読む Cargo.lock を決める
+  ansible.builtin.include_tasks: cargo.yml
+
+- name: 実行ファイル
+  ansible.builtin.copy:
+    src: "{{ hellaudit_src_path }}"
+    dest: /usr/local/bin/hell-audit-agent
+    owner: root
+    group: root
+    mode: "0755"
+  notify: 1 回集める
+
+- name: このサーバーで動くか (CPU の違いなど)
+  ansible.builtin.command:
+    argv: [/usr/local/bin/hell-audit-agent, --version]
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: 設定を置くフォルダ
+  ansible.builtin.file:
+    path: /etc/hell-audit
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# 間違い (無いモジュール、切れないモジュール) があれば、置き換えずに止まる
+- name: 使うモジュールの設定
+  ansible.builtin.template:
+    src: agent.toml.j2
+    dest: /etc/hell-audit/agent.toml
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/local/bin/hell-audit-agent check-config %s
+  # 初めての --check では、まだフォルダが無い
+  ignore_errors: "{{ ansible_check_mode }}"
+  notify: 1 回集める
+
+- name: systemd の unit
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - hell-audit-collect.service
+    - hell-audit-collect.timer
+  register: hellaudit_units
+  notify: 1 回集める
+
+- name: unit の書き方を確かめる
+  ansible.builtin.command:
+    argv: >-
+      {{ ['systemd-analyze', 'verify', '/etc/systemd/system/hell-audit-collect.service',
+          '/etc/systemd/system/hell-audit-collect.timer']
+         + (['/etc/systemd/system/hell-audit-send.service'] if hellaudit_receive_url else []) }}
+  changed_when: false
+  when: not ansible_check_mode
+
+# 初めての --check では、まだ unit のファイルが無い
+- name: タイマーを動かす
+  ansible.builtin.systemd_service:
+    name: hell-audit-collect.timer
+    enabled: true
+    # 時刻を変えたときは、起動し直さないと次の時刻に反映されない
+    state: "{{ 'restarted' if hellaudit_units is changed else 'started' }}"
+    daemon_reload: true
+  when: not ansible_check_mode
+
+# 集める unit を書き換えてから消す (消した unit を起こさないように)
+- name: 送る部分を外す
+  ansible.builtin.include_tasks: send-absent.yml
+  when: hellaudit_receive_url | length == 0
+
+- name: 見る webscan の遮断のサービスを決める
+  ansible.builtin.include_tasks: webscan.yml
+
+# 最後に置く (ここまでに置いたものを、最初の基準に入れる)
+- name: AIDE
+  ansible.builtin.include_tasks: >-
+    {{ 'aide.yml' if hellaudit_aide | bool else ('aide-existing.yml' if hellaudit_aide_existing else 'aide-absent.yml') }}
+
+- name: 入れたもの
+  ansible.builtin.debug:
+    msg: >-
+      {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }} ({{ ansible_facts.architecture }})、
+      agent の SHA-256 は {{ hellaudit_src.stat.checksum[:12] }}…、
+      切ったモジュールは {{ hellaudit_modules_merged | dict2items | rejectattr('value') | map(attribute='key') | sort
+      | join('、') | default('無し', true) }}

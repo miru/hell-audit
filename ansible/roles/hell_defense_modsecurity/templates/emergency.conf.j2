@@ -1,0 +1,9 @@
+# hell-defense: 新しい攻撃への臨時のルール (仮想パッチ、helldef_modsecurity_emergency_rules)。
+# CRS より先に読む。番号は 1000300〜1000399。止めるのは SecRuleEngine が On のときだけ。
+# 見るだけ (DetectionOnly) の間に急いで止めたいときは、ルールに ctl:ruleEngine=On を足す。
+# 応答を {{ helldef_modsecurity_critical_status if helldef_modsecurity_critical_status | int > 0 else helldef_modsecurity_block_status }} にすると、webscan が 1 回で遮断する。
+# 例: SecRule REQUEST_HEADERS:User-Agent "@rx (?i)example-poc" "id:1000300,phase:1,deny,status:444,t:none,log,auditlog,msg:'hell-defense emergency: example',tag:'hell-defense-emergency'"
+# Ansible (hell_defense_modsecurity) が置く。手で書き換えない。
+{% for r in helldef_modsecurity_emergency_rules %}
+{{ r }}
+{% endfor %}

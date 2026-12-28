@@ -1,0 +1,81 @@
+# hell-defense: ModSecurity v3 の設定と、CRS (OWASP Core Rule Set) の読み込みの順。
+# Ansible (hell_defense_modsecurity) が置く。手で書き換えない。値の理由は roles/hell_defense_modsecurity/defaults/main.yml。
+# パッケージの /etc/nginx/modsecurity.conf は使わない (パッケージの更新で書き換わるため)
+
+# DetectionOnly: 見るだけ。On: 止める
+SecRuleEngine {{ helldef_modsecurity_engine }}
+
+# --- 要求の本文 ---
+SecRequestBodyAccess On
+SecRequestBodyLimit {{ helldef_modsecurity_body_limit }}
+SecRequestBodyNoFilesLimit {{ helldef_modsecurity_body_nofiles_limit }}
+SecRequestBodyLimitAction Reject
+SecRequestBodyJsonDepthLimit 512
+SecArgumentsLimit 1000
+SecPcreMatchLimit 1000
+SecPcreMatchLimitRecursion 1000
+# JSON の本文を解析する (CRS の 901 でも設定されるが、エンジンの既定として置く)
+SecRule REQUEST_HEADERS:Content-Type "@rx ^application/json" \
+    "id:1000001,phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
+# XML の本文は解析しない (id 1000002 は欠番)。libmodsecurity 3.0.17 より前の XML の解析器には
+# 直っていない不具合 (GHSA-jx3r-phvx-2jmj) がある
+# 本文を解析できない、引数が多すぎる、multipart の不正は 400 (webscan の印 bad)
+SecRule &ARGS "@ge 1000" \
+    "id:1000003,phase:2,t:none,log,deny,status:400,msg:'Too many arguments'"
+SecRule REQBODY_ERROR "!@eq 0" \
+    "id:1000004,phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body'"
+SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
+    "id:1000005,phase:2,t:none,log,deny,status:400,msg:'Multipart request body failed strict validation'"
+
+# --- 応答 ---
+SecResponseBodyAccess {{ 'On' if helldef_modsecurity_response_rules | bool else 'Off' }}
+{% if helldef_modsecurity_response_rules | bool %}
+SecResponseBodyMimeType text/plain text/html text/xml application/json
+SecResponseBodyLimit 524288
+SecResponseBodyLimitAction ProcessPartial
+{% else %}
+# 検査しなくても、libmodsecurity 3.0.17 までは応答を全部メモリーに溜める (GHSA-chwp-3pfw-qxhq)。
+# 溜めるのは、使われない型の応答だけにし、上限も付ける。応答は変わらない
+SecResponseBodyMimeType text/x-hell-defense-none
+SecResponseBodyLimit 524288
+SecResponseBodyLimitAction ProcessPartial
+{% endif %}
+
+# --- 作業用 ---
+SecTmpDir /tmp/
+SecDataDir /tmp/
+SecArgumentSeparator &
+SecCookieFormat 0
+SecUnicodeMapFile {{ helldef_os.unicode_mapping }} 20127
+# ModSecurity の作者への利用統計の送信 (DNS の問い合わせ) をしない
+SecStatusEngine Off
+
+# --- 監査ログ (どのルールに当たったか。root だけが読める) ---
+# ルールに当たった要求と 5xx だけを残す。H (producer) は監査の modsecurity モジュールが動き方と CRS の版を読む。
+# 順に入れ替えるのは /etc/logrotate.d/hell-defense-modsecurity (copytruncate)
+SecAuditEngine RelevantOnly
+SecAuditLogRelevantStatus "^5"
+SecAuditLogParts ABCFHZ
+SecAuditLogFormat JSON
+SecAuditLogType Serial
+SecAuditLog /var/log/modsecurity/audit.json
+SecAuditLogFileMode 0600
+SecAuditLogDirMode 0700
+
+# --- CRS {{ helldef_modsecurity_crs_version }} ---
+Include /etc/hell-defense/modsecurity/crs-setup.conf
+Include /etc/hell-defense/modsecurity/before.conf
+# 検査の負荷が大きい要求を、本文を読む前に断る。除外の後に読む
+Include /etc/hell-defense/modsecurity/limits.conf
+# 新しい攻撃への臨時のルール。CRS より先に読む
+Include /etc/hell-defense/modsecurity/emergency.conf
+# 要求の検査。重大な攻撃の判定 (critical.conf) を、異常スコアの判定 (REQUEST-949) の前に置く
+{% for f in helldef_modsecurity_crs_request %}
+{% if f is search('/REQUEST-949-') %}
+Include /etc/hell-defense/modsecurity/critical.conf
+{% endif %}
+Include {{ f }}
+{% endfor %}
+{% for f in helldef_modsecurity_crs_response %}
+Include {{ f }}
+{% endfor %}

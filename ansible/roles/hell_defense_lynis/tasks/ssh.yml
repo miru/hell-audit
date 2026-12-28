@@ -1,0 +1,34 @@
+- name: sshd に入れる値
+  ansible.builtin.set_fact:
+    helldef_lynis_ssh_want: >-
+      {{ ({'LogLevel': 'VERBOSE'} if helldef_lynis_on | bool and helldef_lynis_ssh_verbose | bool else {})
+         | combine({'AllowTcpForwarding': 'no'} if helldef_lynis_on | bool and helldef_lynis_ssh_no_forwarding | bool else {}) }}
+
+- name: 今の sshd の設定のファイル
+  ansible.builtin.slurp:
+    src: /etc/ssh/sshd_config.d/10-hell-defense.conf
+  register: helldef_lynis_ssh_now
+  failed_when: false
+
+- name: sshd の設定を入れる
+  ansible.builtin.include_tasks: ssh-present.yml
+  when: helldef_lynis_ssh_want | length > 0
+
+- name: sshd の設定を外す
+  when: helldef_lynis_ssh_want | length == 0 and helldef_lynis_ssh_now.content is defined
+  block:
+    - name: sshd の設定のファイルを外す
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/10-hell-defense.conf
+        state: absent
+
+    - name: 外したあとの sshd を読み直す
+      ansible.builtin.include_tasks: ssh-reload.yml
+      when: not ansible_check_mode
+
+- name: sshd の控えを消す
+  ansible.builtin.file:
+    path: "/var/lib/hell-defense/rollback/{{ item }}"
+    state: absent
+  loop: [lynis.sh, lynis-sshd.prev]
+  when: helldef_lynis_ssh_want | length == 0

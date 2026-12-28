@@ -1,0 +1,21 @@
+/target
+.DS_Store
+/.claude/
+
+# 監査の出力と、自分の環境の値。リポジトリには入れない
+/reports/
+/policy.toml
+*.db
+*.pem
+*.key
+
+# 自分の環境の Ansible inventory。例 (example-*) だけを git に入れる
+/ansible/inventories/*
+!/ansible/inventories/example-*/
+
+# ModSecurity の CRS のアーカイブなど、コントローラに置く大きなファイル (版と SHA-256 は role に固定してある)
+/ansible/files/
+
+# AI エージェントへの指示。手元にだけ置き、リポジトリには入れない
+/AGENTS.md
+/AGENTS-miru.md

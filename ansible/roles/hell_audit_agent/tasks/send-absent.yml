@@ -1,0 +1,36 @@
+- name: 送る unit があるか
+  ansible.builtin.stat:
+    path: /etc/systemd/system/hell-audit-send.service
+  register: hellaudit_send_installed
+
+- name: 送るのを止める
+  ansible.builtin.systemd_service:
+    name: hell-audit-send.service
+    state: stopped
+  when: hellaudit_send_installed.stat.exists
+
+- name: 送る設定を消す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/hell-audit-send.service
+    - /usr/local/bin/hell-audit-send
+    - /etc/hell-audit/receive-header
+    - /etc/hell-audit/receive-ca.pem
+  register: hellaudit_send_removed
+
+- name: 送るユーザーを消す
+  ansible.builtin.user:
+    name: hell-audit
+    state: absent
+
+- name: 送るユーザーのグループを消す
+  ansible.builtin.group:
+    name: hell-audit
+    state: absent
+
+- name: systemd に読み直させる (送る部分)
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: hellaudit_send_removed is changed and not ansible_check_mode

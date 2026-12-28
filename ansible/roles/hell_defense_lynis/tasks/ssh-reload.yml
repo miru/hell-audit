@@ -1,0 +1,28 @@
+# ソケットで起動する Ubuntu では、つながっている人がいないと /run/sshd が無く、sshd -t が失敗する
+- name: sshd -t が使うフォルダ
+  ansible.builtin.file:
+    path: "{{ helldef_os.ssh.run_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  changed_when: false
+  when: helldef_os.ssh.run_dir | length > 0
+
+- name: sshd の設定を確かめる
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -t]
+  changed_when: false
+
+- name: sshd が動いているか
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "{{ helldef_os.ssh.service }}"]
+  register: helldef_lynis_ssh_active
+  changed_when: false
+  failed_when: false
+
+# reload なので、つながっている接続は切れない。ソケットで起動するなら、次の接続から新しい設定になる
+- name: sshd を読み直す
+  ansible.builtin.command:
+    argv: [systemctl, reload, "{{ helldef_os.ssh.service }}"]
+  when: helldef_lynis_ssh_active.stdout == 'active'

@@ -1,0 +1,5 @@
+# hell-defense: 遮断しない相手 (1 行に 1 つ、IP か CIDR)。Ansible が書く。手で書き換えない。
+# helldef_allow、helldef_trusted_networks、サーバー自身のグローバルなアドレス (helldef_allow_self)
+{% for n in helldef_allow_all %}
+{{ n }}
+{% endfor %}

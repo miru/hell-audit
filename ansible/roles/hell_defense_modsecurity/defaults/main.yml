@@ -1,0 +1,78 @@
+# ModSecurity v3 (nginx) と OWASP CRS。present: 入れる。absent: 外す。空 (既定) なら何もしない。
+# サーバーごとに host_vars で書く。nginx はディストリビューションのものが入っていること (role は入れない)。
+# 部品は、Ubuntu は libnginx-mod-http-modsecurity、RHEL 系は EPEL の nginx-mod-modsecurity
+# (EPEL は hell_defense_base の helldef_epel)。外すときは、role が入れたパッケージだけを消す。
+# RHEL 系の SELinux では、nginx が ModSecurity のルールを読むたびに (起動と読み直し)、PCRE の JIT が
+# execmem で拒否される (AVC が残る)。JIT なしで動くので、role は httpd_execmem を変えない
+# (on にすると、nginx が書き込めて実行できるメモリを作れるようになり、守りが弱くなる)
+helldef_modsecurity: ""
+
+# DetectionOnly: 見るだけ (監査ログに「止めるはずだった」ことを残す)。On: 止める。
+# 初めは DetectionOnly で 1 週間ほど動かし、監査ログで誤検知を見て、除外を
+# helldef_modsecurity_exclusions に書いてから On にする
+helldef_modsecurity_engine: DetectionOnly
+
+# --- OWASP CRS --------------------------------------------------------------------------
+# CRS は、Ansible を動かす側 (コントローラ) に置いたアーカイブを使う。サーバーからインターネットに
+# 取りに行かない。版と SHA-256 をここに固定し、違えば止まる。アーカイブは
+# https://github.com/coreruleset/coreruleset/releases の coreruleset-<版>-minimal.tar.gz。
+# 取ったら .asc の署名を、CRS の鍵 (指紋 3600 6F0E 0BA1 6783 2158 8211 38EE ACA1 AB8A 6E72) で
+# gpg --verify してから置く。版を上げるときは、3 つの値を一緒に変える。
+# 4.32.0 は libmodsecurity 3.0.14 (Ubuntu 26.04) で読める。LTS の 4.25.x と 3.3.x は 3.0.16 以上が要る
+helldef_modsecurity_crs_version: "4.32.0"
+helldef_modsecurity_crs_sha256: becbc0aee4c02ef34916127292805b6cc0fcb3f6335dbf1cfa82dbf8e0576f9c
+helldef_modsecurity_crs_archive: "{{ playbook_dir }}/files/coreruleset-{{ helldef_modsecurity_crs_version }}-minimal.tar.gz"
+
+# パラノイアレベル (1〜4)。1 が既定で、誤検知が最も少ない
+helldef_modsecurity_paranoia: 1
+# 応答の本文も CRS で見る (RESPONSE-* のルール)。情報の漏れを見つけられるが、重く、誤検知も増える
+helldef_modsecurity_response_rules: false
+
+# --- 止めたときの応答 -------------------------------------------------------------------------
+# CRS の異常スコア (critical 1 つ分の 5 点以上) で止めたときの応答。hell_defense_webscan は
+# これに印 waf を付け、10 分に 3 回で遮断する
+helldef_modsecurity_block_status: 406
+# 重大な攻撃 (OS のコマンド、ファイルの読み出し、外のファイルの読み込み、PHP のコードの注入、Java。
+# CRS の 930、931、932、933、944) を、CRS の合計を待たずに止めるときの応答。444 は nginx の
+# 「応答を返さずに切る」。webscan はこれに印 attack を付け、1 回で遮断する。0 なら使わない
+helldef_modsecurity_critical_status: 444
+
+# --- 要求の本文 -------------------------------------------------------------------------
+# 超えたら 413 で断る。ファイルを受けるサイトでは大きくする
+helldef_modsecurity_body_limit: 13107200
+helldef_modsecurity_body_nofiles_limit: 131072
+
+# --- 検査の負荷を抑える制限 ------------------------------------------------------------------
+# libmodsecurity 3.0.18 までには、小さな要求 1 つで検査が数秒〜数十秒かかるか、数百 MB〜数 GB のメモリーを使う
+# 不具合がある (直ったのは 3.0.18 と 3.0.19。Ubuntu 26.04 の 3.0.14 には 2026-12-25 の時点で修正が無い)。
+# 本文の上限を下げても残るので、サイトが使わない形の要求を、本文を読む前に断る。直った版になったら外してよい。
+# 見るだけ (DetectionOnly) でも断る。除外で検査しない (ctl:ruleEngine=Off) 要求は断らない。
+# どれも既定は使わない (サイトが使っている形を断ると、その機能が動かなくなるため)
+#
+# 1 つの要求の Cookie の数の上限。超えたら 400 (webscan の印 bad)。0 なら制限しない。
+# GHSA-qf32-9h56-9jp3 (Cookie が約 16000 個で約 5 秒)。ふつうのサイトなら 100 で足りる
+helldef_modsecurity_max_cookies: 0
+# multipart の要求 (ファイルを送るフォーム) を 415 で断る。
+# GHSA-7hxp-rxw5-4wmh (1 MB の要求でメモリーを 3 GB より多く使う)、GHSA-rhcj-369w-cjx7、GHSA-f2wv-xwh6-49f2
+helldef_modsecurity_deny_multipart: false
+# JSON の要求を 415 で断る。GHSA-96jg-6hw7-88gr (128 KB の要求で約 50 秒、1.1 GB)
+helldef_modsecurity_deny_json: false
+# JSON を断らないパスの先頭。ここに書いたパスには、上の問題が残る。例: [/api/]
+helldef_modsecurity_json_paths: []
+
+# --- サイトごとのルール ------------------------------------------------------------------
+# CRS より先に読む除外 (ModSecurity の書き方で 1 行ずつ。番号は 1000100〜1000199)。
+# 例: '/foo/ だけ 932235 を外す'
+#   - SecRule REQUEST_FILENAME "@beginsWith /foo/" "id:1000110,phase:1,pass,t:none,nolog,ctl:ruleRemoveById=932235"
+# 例: '/mcp への、決めた送信元からの要求だけ検査しない' (chain でつなぐ 2 行を、この順で続けて書く)
+#   - SecRule REQUEST_FILENAME "@streq /mcp" "id:1000111,phase:1,pass,t:none,nolog,chain"
+#   - SecRule REMOTE_ADDR "@ipMatch 198.51.100.0/24" "t:none,ctl:ruleEngine=Off"
+# Let's Encrypt の検証 (/.well-known/acme-challenge/) は、いつも検査しない (1000100)
+helldef_modsecurity_exclusions: []
+# 新しい攻撃への臨時のルール (仮想パッチ)。CRS より先に読む (番号は 1000300〜1000399)。
+# 1 つのルールに、出典と、足した日と、外す目安をコメントで書く
+helldef_modsecurity_emergency_rules: []
+
+# 動作の確かめ (On にしたときなど) で、サーバーから取りに行く URL。止める応答
+# (helldef_modsecurity_block_status か critical_status) が返れば、元に戻す。例: [http://127.0.0.1/]
+helldef_modsecurity_check_urls: []

@@ -1,0 +1,87 @@
+# restic による毎日のバックアップ。present: 入れる。absent: タイマー、サービス、スクリプト、設定
+# (パスワードを含む) を外す。保管先 (リポジトリ) のデータは消さない。
+# 空 (既定) なら何もしない。サーバーごとに host_vars で書く。
+# SSH の接続を変えないので、安全装置 (arm/confirm) は使わない
+helldef_backup: ""
+
+# 保管先 (restic のリポジトリ)。restic の書き方で書く。場所も秘密として扱う (ログに出さない)。
+# 例: rest:https://backup.example.com:8000/web1/
+#     sftp:backup@backup.example.com:/srv/restic/web1
+#     s3:https://s3.example.com/bucket/web1
+#     /srv/restic/web1 (このサーバーの中。ディスクが壊れると一緒に失うので、試験のためだけ。
+#     /tmp と /var/tmp の下は、サービスからは見えないので置けない。対象からは自動で外す)
+# 追記だけを受け付ける保管先 (rest-server の --append-only など) を勧める。サーバーが乗っ取られても、
+# 過去のスナップショットを消せず、書き換えもできない
+helldef_backup_repository: ""
+
+# リポジトリのパスワード (暗号化の鍵)。Ansible Vault などで渡す。なくすと戻せないので、
+# パスワードの管理の道具にも残す。/etc/hell-defense/backup/password (root、0600) に置く
+helldef_backup_password: ""
+
+# 保管先に要る環境変数。/etc/hell-defense/backup/env (root、0600) に置く。秘密は Vault などで渡す。
+# 例: {RESTIC_REST_USERNAME: web1, RESTIC_REST_PASSWORD: "{{ vault_backup_rest_password }}"}
+#     {AWS_ACCESS_KEY_ID: ..., AWS_SECRET_ACCESS_KEY: ...}
+# sftp: は root の ~/.ssh の鍵と known_hosts を使う (サービスからは書けないので、known_hosts は先に入れておく)
+helldef_backup_env: {}
+
+# リポジトリが無ければ作る (restic init)。false なら、無いときに止まる
+helldef_backup_init: true
+
+# スナップショットに付けるホストの名前 (世代の整理はこの名前のものだけ)
+helldef_backup_hostname: "{{ inventory_hostname }}"
+
+# 対象 (絶対パス)。無いパスは飛ばす。/usr、/bin、/lib など、パッケージで入れ直せるものは入れない。
+# 入っているパッケージの一覧 (helldef_os.package_lists) は、別に書き出して必ず入れる。
+# /etc は丸ごと入れる (書き換えたものだけを選ぶと、戻すときに漏れる)
+helldef_backup_include:
+  - /etc
+  - /root
+  - /home
+  - /usr/local
+  - /opt
+  - /srv
+  - /var/spool/cron
+  - /var/mail
+  - /var/www
+  - /var/lib/hell-audit
+# サーバーごとに足す対象
+helldef_backup_include_extra: []
+
+# 外すもの (restic の --exclude-file の書き方)。CACHEDIR.TAG のあるフォルダ (cargo の target など) も外す
+helldef_backup_exclude:
+  - /root/.cache
+  - /home/*/.cache
+  - /home/*/.local/share/Trash
+  - /root/.cargo/registry
+  - /root/.cargo/git
+  - /root/.rustup
+  - /home/*/.cargo/registry
+  - /home/*/.cargo/git
+  - /home/*/.rustup
+  - /home/*/.npm/_cacache
+# サーバーごとに足す、外すもの (クラウドのストレージで同期しているフォルダなど)
+helldef_backup_exclude_extra: []
+
+# ほかのファイルシステム (別のディスク、/proc など) に入らない。対象に書いたパスそのものは入れる
+helldef_backup_one_file_system: true
+
+# いつ取るか (systemd の OnCalendar)。止まっていて逃した分は、起動したあとに取る
+helldef_backup_schedule: "*-*-* 03:40:00"
+helldef_backup_random_delay: 20m
+# 1 回にかけてよい時間 (systemd の時間の書き方)
+helldef_backup_timeout: 6h
+
+# 古い世代の整理 (restic forget --prune)。追記だけの保管先では、サーバーからは消せないので false のまま、
+# 保管先の側で整理する。true にすると、このサーバーが helldef_backup_prune_days 日ごとに整理する
+helldef_backup_prune: false
+helldef_backup_prune_days: 7
+# 残す世代 (restic forget の --keep-<名前>)。last、hourly、daily、weekly、monthly、yearly
+helldef_backup_keep:
+  daily: 14
+  weekly: 8
+  monthly: 24
+
+# リポジトリが壊れていないかの確かめ (restic check)。helldef_backup_check_days 日ごと、0 なら確かめない
+helldef_backup_check_days: 7
+# check でデータも読んで確かめる量 (restic の --read-data-subset。例: 5%、1/10)。空ならデータは読まない
+helldef_backup_check_read_data_subset: ""

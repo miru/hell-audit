@@ -1,0 +1,10 @@
+# aide のパッケージは、ほかで使っているかもしれないので残す
+- name: AIDE の設定と基準を消す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/hell-audit/aide-json.conf
+    - /etc/hell-audit/aide.conf
+    - /usr/local/sbin/hell-audit-aide-accept
+    - /var/lib/hell-audit/aide

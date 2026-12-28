@@ -1,0 +1,19 @@
+# hell-defense: 受け入れた国の一覧を nftables の inet hell_geoblock に読み込む (起動のとき。Ansible が置く)
+[Unit]
+Description=hell-defense: geoblock (nft table inet hell_geoblock)
+DefaultDependencies=no
+Wants=network-pre.target
+After=local-fs.target nftables.service firewalld.service ufw.service
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/var/lib/hell-defense/geoblock/v4.txt
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/hell-defense-blocklist --name geoblock --priority 9 --accepted /var/lib/hell-defense/geoblock
+ExecReload=/usr/local/sbin/hell-defense-blocklist --name geoblock --priority 9 --accepted /var/lib/hell-defense/geoblock
+ExecStop=-/usr/sbin/nft delete table inet hell_geoblock
+
+[Install]
+WantedBy=multi-user.target

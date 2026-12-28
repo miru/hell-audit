@@ -1,0 +1,9 @@
+# role の中だけで使う値
+
+# 置くファイル。name は安全装置の控えの名前
+helldef_portscan_files:
+  - {name: nft, dest: /etc/hell-defense/portscan.nft}
+  - {name: unit, dest: /etc/systemd/system/hell-defense-portscan.service}
+  - {name: ban-unit, dest: /etc/systemd/system/hell-defense-portscan-ban.service}
+  - {name: script, dest: /usr/local/sbin/hell-defense-portscan-ban}
+  - {name: json, dest: /etc/hell-defense/portscan.json}

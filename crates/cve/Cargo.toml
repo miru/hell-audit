@@ -1,0 +1,21 @@
+[package]
+name = "hell-audit-cve"
+description = "入っているパッケージの版を、公開されている脆弱性の一覧と照らす"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hell-audit-core.workspace = true
+hell-audit-modules.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+time.workspace = true

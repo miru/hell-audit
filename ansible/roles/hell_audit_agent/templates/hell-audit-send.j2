@@ -1,0 +1,30 @@
+#!/bin/sh
+# hell-audit の role が置いたもの。手で変えても、次の実行で元に戻る
+# 報告を hell-mon receive に送る。hell-audit-send.service が使う
+set -eu
+# 成功は、保存した (201) と、同じ報告がもうある (200) だけ。
+# トークンはファイルで渡し、引数 (ps で見える) に出さない。-q は、ほかの場所の設定を読まないため
+header=/etc/hell-audit/receive-header
+report=/var/lib/hell-audit/report.json
+# 古い curl (RHEL 9 の 7.76) は、読めなくても何も言わずに、トークン無しや空の本文で送る。
+# 送る設定にする前に集めた報告は root しか読めない。次に集め終わると、読める形で置き換わり、また送る
+for file in "$header" "$report"; do
+  [ -s "$file" ] && [ -r "$file" ] || { echo "読めないので送らない: $file" >&2; exit 1; }
+done
+code="$(curl -q --silent --show-error --http1.1 --proto '=https' \
+  --connect-timeout 30 --max-time 300 \
+{% if hellaudit_receive_ca_src %}
+  --cacert /etc/hell-audit/receive-ca.pem \
+{% endif %}
+  --header "@$header" \
+  --header 'Content-Type: application/json' --header 'Expect:' \
+  --data-binary "@$report" \
+  --output /dev/null --write-out '%{http_code}' \
+  {{ (hellaudit_receive_url | regex_replace('/+$', '') ~ '/ingest/v1/inventory') | quote }})"
+case "$code" in
+  200 | 201) ;;
+  *)
+    echo "受け取られなかった: HTTP $code" >&2
+    exit 1
+    ;;
+esac

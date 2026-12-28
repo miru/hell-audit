@@ -1,0 +1,10 @@
+# 利用者が書く項目は defaults/main.yml。ここは role の中で組み立てる値
+hellaudit_repo: "{{ role_path | dirname | dirname | dirname }}"
+hellaudit_targets:
+  x86_64: x86_64-unknown-linux-musl
+  aarch64: aarch64-unknown-linux-musl
+hellaudit_target: "{{ hellaudit_targets[ansible_facts.architecture] | default('') }}"
+hellaudit_built_agent: "{{ hellaudit_repo }}/target/{{ hellaudit_target }}/release/hell-audit-agent"
+hellaudit_src_path: "{{ hellaudit_agent_src or hellaudit_built_agent }}"
+# 全体の設定に、サーバーごとの設定を重ねたもの
+hellaudit_modules_merged: "{{ hellaudit_modules | combine(hellaudit_host_modules) }}"

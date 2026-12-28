@@ -1,0 +1,75 @@
+- name: postfix があるか
+  ansible.builtin.stat:
+    path: /usr/sbin/postconf
+  register: helldef_lynis_postfix
+
+- name: postfix のバナー
+  when: helldef_lynis_postfix.stat.exists
+  vars:
+    helldef_lynis_banner: "$myhostname ESMTP"
+  block:
+    - name: 今のバナー
+      ansible.builtin.command:
+        argv: [postconf, -h, smtpd_banner]
+      register: helldef_lynis_banner_now
+      changed_when: false
+      check_mode: false
+
+    # main.cf に書いた行。無ければ空 (postfix の既定の値)
+    - name: main.cf のバナー
+      ansible.builtin.command:
+        argv: [postconf, -n, smtpd_banner]
+      register: helldef_lynis_banner_line
+      changed_when: false
+      check_mode: false
+
+    - name: 入れる前のバナーの控え
+      ansible.builtin.slurp:
+        src: /var/lib/hell-defense/lynis-banner-original
+      register: helldef_lynis_banner_original
+      failed_when: false
+
+    - name: バナーから OS とソフトの名前を外す
+      when: >-
+        helldef_lynis_on | bool and helldef_lynis_mail_banner | bool and
+        helldef_lynis_banner_now.stdout != helldef_lynis_banner
+      block:
+        - name: 入れる前のバナーを控える
+          ansible.builtin.copy:
+            content: "{{ helldef_lynis_banner_line.stdout }}\n"
+            dest: /var/lib/hell-defense/lynis-banner-original
+            owner: root
+            group: root
+            mode: "0600"
+            force: false
+
+        - name: バナーを変える
+          ansible.builtin.command:
+            argv: [postconf, -e, "smtpd_banner = {{ helldef_lynis_banner }}"]
+          register: helldef_lynis_banner_set
+
+    # 入れたあとで人が変えていれば、そのままにする
+    - name: バナーを元に戻す
+      ansible.builtin.command:
+        argv: >-
+          {{ ['postconf', '-X', 'smtpd_banner'] if helldef_lynis_banner_original.content | b64decode | trim | length == 0
+             else ['postconf', '-e', helldef_lynis_banner_original.content | b64decode | trim] }}
+      register: helldef_lynis_banner_restored
+      when: >-
+        not (helldef_lynis_on | bool and helldef_lynis_mail_banner | bool) and
+        helldef_lynis_banner_original.content is defined and
+        helldef_lynis_banner_now.stdout == helldef_lynis_banner
+
+    # 止まっている postfix は、次に始まるときに新しい設定を読む
+    - name: postfix を読み直す
+      ansible.builtin.shell: "postfix check && { ! systemctl is-active -q postfix || postfix reload; }"
+      changed_when: false
+      when: >-
+        not ansible_check_mode and
+        (helldef_lynis_banner_set is changed or helldef_lynis_banner_restored is changed)
+
+    - name: バナーの控えを消す
+      ansible.builtin.file:
+        path: /var/lib/hell-defense/lynis-banner-original
+        state: absent
+      when: not (helldef_lynis_on | bool and helldef_lynis_mail_banner | bool)

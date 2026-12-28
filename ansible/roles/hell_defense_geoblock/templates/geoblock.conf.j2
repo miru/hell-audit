@@ -1,0 +1,4 @@
+# hell-defense: geoblock の国 (Ansible が置く。変わったら、role が前の一覧を捨てて作り直す)
+{% for c in helldef_geoblock_countries | sort %}
+{{ c }}
+{% endfor %}

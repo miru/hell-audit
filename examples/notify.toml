@@ -1,0 +1,26 @@
+# 通知の送り先のサンプル。監査サーバーに置く。
+# $ cp examples/notify.toml ~/.config/hell-audit/notify.toml
+# そのパスを、毎日の流れの設定 (daily.sh) の HELL_AUDIT_NOTIFY に書く。
+#
+# 書き方: "#" のすぐ後ろに文字がある行が設定。"#" を消すと効く。
+# 説明: docs/guide/ai_ja.md の「通知の送り先を決める」。
+
+# true なら、新しい問題か、なくなった問題がある日だけ送る (既定は false で、問題がある日は毎日送る)
+#only_changes = false
+
+# 送り先。1 つ以上要る。2 つ以上書くと、全部に送る。
+# Webhook の URL は秘密なので、ここには書かず、URL を 1 行だけ書いた別のファイルを作る。
+# 持ち主だけが読めるようにする (chmod 600)。ほかの人が読めると、hell-audit が断る。
+# 相対のパスは、このファイルのあるフォルダから
+[[destination]]
+kind = "slack"
+url_file = "slack-webhook"
+
+#[[destination]]
+#kind = "discord"
+#url_file = "discord-webhook"
+
+# {"text": "…"} の JSON を受ける、ほかの Webhook
+#[[destination]]
+#kind = "webhook"
+#url_file = "other-webhook"

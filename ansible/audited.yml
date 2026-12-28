@@ -1,0 +1,15 @@
+# 監査するサーバー (inventory の audited) に、hell-audit-agent と 1 日 1 回のタイマーを入れる。
+# もう一度実行すると、変わったところだけをやり直す。
+#
+#     cd ansible
+#     ansible-playbook -i <inventory> audited.yml --check --diff    # 何が変わるかを見るだけ
+#     ansible-playbook -i <inventory> audited.yml --limit web1      # 1 台だけ
+#     ansible-playbook -i <inventory> audited.yml -e hellaudit_state=absent --limit web1    # 外す
+#
+# agent は読むだけで、サーバーの設定を変えない。変えるのは、この role が置くファイルと systemd の unit だけ。
+# 項目の一覧は roles/hell_audit_agent/defaults/main.yml。sudo にパスワードが要るサーバーでは -K を付ける。
+- name: 監査するサーバーに agent を入れる
+  hosts: audited
+  become: true
+  roles:
+    - hell_audit_agent

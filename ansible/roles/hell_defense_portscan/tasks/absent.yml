@@ -1,0 +1,53 @@
+- name: 入っている unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/hell-defense-portscan.service
+  register: helldef_portscan_unit
+
+- name: 遮断を延ばす unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/hell-defense-portscan-ban.service
+  register: helldef_portscan_ban_unit
+
+- name: 遮断を延ばすサービスを止める
+  ansible.builtin.systemd_service:
+    name: hell-defense-portscan-ban.service
+    enabled: false
+    state: stopped
+  when: helldef_portscan_ban_unit.stat.exists and not ansible_check_mode
+
+- name: 止める (止めるとテーブルを消す)
+  ansible.builtin.systemd_service:
+    name: hell-defense-portscan.service
+    enabled: false
+    state: stopped
+  when: helldef_portscan_unit.stat.exists and not ansible_check_mode
+
+- name: テーブルが残っていれば消す
+  ansible.builtin.command:
+    argv: [nft, delete, table, inet, hell_portscan]
+  register: helldef_portscan_deleted
+  changed_when: helldef_portscan_deleted.rc == 0
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: ファイルを消す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/hell-defense-portscan.service
+    - /etc/hell-defense/portscan.nft
+    - /etc/systemd/system/hell-defense-portscan-ban.service
+    - /usr/local/sbin/hell-defense-portscan-ban
+    - /etc/hell-defense/portscan.json
+    - /var/lib/private/hell-defense-portscan
+    - /var/lib/hell-defense-portscan
+    - /var/lib/hell-defense/rollback/portscan.nft
+    - /var/lib/hell-defense/rollback/portscan
+    - /var/lib/hell-defense/rollback/portscan.sh
+  register: helldef_portscan_removed
+
+- name: systemd に読ませる
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: helldef_portscan_removed is changed and not ansible_check_mode

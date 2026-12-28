@@ -1,0 +1,545 @@
+#!/usr/bin/python3 -I
+"""hell-defense-manual: 人が決めた相手を、期限を付けて遮断し、解除する (nftables の表 inet hell_manual)。
+自動遮断 (webscan と portscan) が入れた相手も、1 つずつ解除できる。
+
+    hell-defense-manual serve --max 200 --max-hours 168 --max-releases 20   # 窓口のサービス (systemd が動かす)
+    hell-defense-manual gate                              # SSH の鍵の強制コマンド。標準入力の 1 行を窓口に渡す
+    sudo hell-defense-manual list                         # サーバーで人が使う: 一覧
+    sudo hell-defense-manual unblock <アドレスか範囲>     #   手動の遮断を 1 つ解除する
+    sudo hell-defense-manual release <アドレスか範囲>     #   自動遮断を 1 つ解除する (24 時間は入れ直させない)
+    sudo hell-defense-manual clear                        #   手動の遮断と、入れ直させない相手を、全部消す
+
+監査サーバー (hell-mon) は、専用の利用者 hell-block に SSH で入る。鍵には authorized_keys で
+restrict と command= を付けてあり、動くのは gate だけ。相手が送ったコマンドは読まない。
+gate は権限を持たず、標準入力の 1 行 (JSON) を Unix ソケットで窓口に渡すだけ。確かめるのは窓口で、
+つないだ相手の uid をカーネルから受け取り、root でなければ block、unblock、release だけを受ける。
+
+要求: {"op": "block", "target": "<アドレスか範囲>", "seconds": <秒>}、{"op": "unblock", "target": "…"}、
+      {"op": "release", "target": "…", "seconds": <秒>}
+応答: {"ok": true, "result": "blocked|unblocked|released|not_found", "covered": [<仕組み>…]} か
+      {"ok": false, "code": "bad|reserved|self|allow|full|busy|failed"}
+  target: IPv4 は 1 つか /24、IPv6 は 1 つか /64。seconds は必ず要る (上限は --max-hours)
+  reserved: グローバルでない範囲に重なる。self: 命じてきた相手自身が入る (解除できなくなるため)。
+  allow: /etc/hell-defense/allow.txt に全部入る (一部だけ重なるときは、重なる部分を表が先に通す)
+  covered: 解除した相手を、まだ止めているもの (manual、webscan、portscan、scanblock、geoblock)
+
+release は、自動遮断の集合からその相手だけを外し、seconds (1 時間から 24 時間) のあいだは、また
+入れられても TICK 秒ごとに外す。ほかの表の規則は変えないので、この窓口が止まれば、自動遮断は元の動きに
+戻る。同時に --max-releases 件まで。鍵を盗まれても、自動遮断をまとめて外すことはできない。
+一覧で止めているもの (scanblock、geoblock) は外さない。外すなら、サーバーの設定の許可の一覧に書く。
+
+遮断は、入ってくる向きに始まった通信 (つながっているものも) だけを止める。サーバーから出た通信への
+応答は止めない。遮断は期限までの時刻と一緒に /var/lib/hell-defense-manual/blocks.json に残し、
+起動し直したときに残りの時間で入れ直す。期限は nftables が数えるので、窓口が止まっていても外れる。
+"""
+import argparse
+import collections
+import ipaddress
+import json
+import os
+import select
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+SOCKET = "/run/hell-defense-manual.sock"
+STATE = "/var/lib/hell-defense-manual/blocks.json"
+ALLOW = "/etc/hell-defense/allow.txt"
+NFT = "/usr/sbin/nft"
+TABLE = "hell_manual"
+MAX_LINE = 4096
+MIN_SECONDS = 60
+PER_MINUTE = 30         # root でない相手が 1 分に送れる要求の数
+WAIT = 10               # 1 つの相手を待つ秒数
+TICK = 15               # 解除した相手が、自動遮断に入れ直されていないかを見る間隔
+MIN_RELEASE, MAX_RELEASE = 3600, 86400
+CHECK_EVERY = 300       # 表が消えていないかを見る間隔 (nftables の読み直しで消えることがある)
+# hell-defense-blocklist の RESERVED と同じ (試験で確かめる)
+RESERVED = [ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+    "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16",
+    "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3",
+    "::/127", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23",
+    "2001:db8::/32", "2002::/16", "fc00::/7", "fe80::/10", "ff00::/8",
+)]
+# 集合の名前: (IP の版, 範囲の長さ)
+SETS = {(4, 32): "ban4", (4, 24): "ban4n", (6, 128): "ban6", (6, 64): "ban6n"}
+
+# 自動遮断の表と集合。前身のツールの表は、同じ集合を hell_ の付かない名前の表に持つ
+AUTO = ("webscan", "portscan")
+LISTS = ("scanblock", "geoblock")
+PREFIXES = ("hell_", "")
+AUTO_SETS = {(4, 32): ("ban4",), (4, 24): ("ban4n",), (6, 64): ("ban6", "ban6n")}
+LIST_SETS = {4: ("v4", "inv4"), 6: ("v6", "inv6")}
+
+
+class Refused(Exception):
+    """断る理由の符号。相手に返すのはこれだけ"""
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def show(net):
+    """1 つのアドレスは /32 や /128 を付けずに書く"""
+    return str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
+
+
+def overlaps(net, others):
+    return any(net.version == n.version and net.overlaps(n) for n in others)
+
+
+def parse_target(text):
+    """1 つのアドレスか /24 か /64 だけを受ける。範囲の途中のアドレスを書いたものは断る"""
+    if not isinstance(text, str) or len(text) > 64 or "%" in text:
+        raise Refused("bad")
+    try:
+        net = ipaddress.ip_network(text)
+    except ValueError:
+        raise Refused("bad") from None
+    if (net.version, net.prefixlen) not in SETS:
+        raise Refused("bad")
+    return net
+
+
+def load_allow(path):
+    """allow.txt (1 行に 1 つの IP か CIDR。# の後ろはコメント)。読めなければ、遮断しない"""
+    nets = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            item = line.split("#", 1)[0].strip()
+            if item:
+                nets.append(ipaddress.ip_network(item, strict=False))
+    return nets
+
+
+def render(blocks, allow, now):
+    """表の全部。読み込むと、前の表と 1 つのまとまりで入れ替わる"""
+    def elements(items):
+        return f" elements = {{ {', '.join(items)} }};" if items else ""
+
+    kept = {v: [str(n) for n in ipaddress.collapse_addresses(n for n in allow if n.version == v)] for v in (4, 6)}
+    bans = {name: [] for name in SETS.values()}
+    for net, until in blocks.items():
+        left = int(until - now)
+        if left > 0:
+            bans[SETS[net.version, net.prefixlen]].append(f"{net.network_address} timeout {left}s")
+    sets = "".join(
+        f"\tset {name} {{ type ipv{version}_addr; flags timeout;{elements(bans[name])} }}\n"
+        for (version, _), name in SETS.items())
+    match = ["ip saddr @ban4", "ip saddr & 255.255.255.0 @ban4n",
+             "ip6 saddr @ban6", "ip6 saddr & ffff:ffff:ffff:ffff:: @ban6n"]
+    drops = "".join(
+        f"\t\tct direction original {m} limit rate 20/minute burst 40 packets log prefix \"[nft manual in] \" level info\n"
+        f"\t\tct direction original {m} counter drop\n" for m in match)
+    chains = "".join(
+        f"\tchain {hook} {{\n\t\ttype filter hook {hook} priority filter - 11; policy accept;\n"
+        f"\t\tip saddr @allow4 return\n\t\tip6 saddr @allow6 return\n{drops}\t}}\n" for hook in ("input", "forward"))
+    return (
+        "# hell-defense: 手動の遮断 (hell-defense-manual が作る。手で変えない)\n"
+        f"table inet {TABLE}\ndelete table inet {TABLE}\n\ntable inet {TABLE} {{\n"
+        f"\tset allow4 {{ type ipv4_addr; flags interval; auto-merge;{elements(kept[4])} }}\n"
+        f"\tset allow6 {{ type ipv6_addr; flags interval; auto-merge;{elements(kept[6])} }}\n"
+        f"{sets}{chains}}}\n")
+
+
+def nft(args, text=None):
+    """nft を動かす。シェルは通さない。失敗の内容は記録にだけ残す"""
+    try:
+        p = subprocess.run([NFT, *args], input=text, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"[manual error] nft failed: {type(e).__name__}")
+        return False
+    if p.returncode != 0:
+        log("[manual error] nft: " + "".join(c if c.isprintable() else " " for c in p.stderr[:300]))
+    return p.returncode == 0
+
+
+class Auto:
+    """ほかの仕組みの表。集合の要素を見るのと、1 つずつ外すことだけをする"""
+
+    def __init__(self):
+        self.sets = {}          # (仕組み, 表, 集合) -> 範囲で入れる集合か
+
+    def find(self):
+        """ある表と集合を調べる。要素は読まない (-t)"""
+        self.sets = {}
+        for kind in AUTO + LISTS:
+            for table in (prefix + kind for prefix in PREFIXES):
+                p = subprocess.run([NFT, "-j", "-t", "list", "table", "inet", table],
+                                   capture_output=True, text=True, timeout=30)
+                if p.returncode != 0:
+                    continue
+                for item in json.loads(p.stdout)["nftables"]:
+                    if "set" in item:
+                        flags = item["set"].get("flags", [])
+                        self.sets[kind, table, item["set"]["name"]] = "interval" in flags
+
+    def places(self, net):
+        """net をそのまま入れる集合と、そこでの書き方"""
+        for (kind, table, name), interval in self.sets.items():
+            if kind in AUTO and name in AUTO_SETS.get((net.version, net.prefixlen), ()):
+                yield kind, table, name, show(net) if interval else str(net.network_address)
+
+    def holding(self, net):
+        """net を含むものを止めている仕組み。一覧は、範囲の先頭のアドレスだけを見る"""
+        wider = net.supernet(new_prefix=24 if net.version == 4 else 64)
+        looks = [place for n in {net, wider} for place in self.places(n)]
+        looks += [(kind, table, name, str(net.network_address)) for kind, table, name in self.sets
+                  if kind in LISTS and name in LIST_SETS[net.version]]
+        return sorted({kind for kind, table, name, item in looks if self.has(table, name, item)})
+
+    @staticmethod
+    def has(table, name, item):
+        p = subprocess.run([NFT, "get", "element", "inet", table, name, f"{{ {item} }}"],
+                           capture_output=True, timeout=30)
+        return p.returncode == 0
+
+    def remove(self, nets):
+        """入っていてもいなくても外れるように、足してから消す (1 つのまとまりなので、途中は見えない)"""
+        lines = [f"{verb} element inet {table} {name} {{ {item} }}\n"
+                 for net in nets for _, table, name, item in self.places(net) for verb in ("add", "delete")]
+        return not lines or nft(["-f", "-"], "".join(lines))
+
+    def remove_each(self, nets):
+        """1 つずつ、入っているものだけを消す (集合がいっぱいで、足してから消すことができないとき)"""
+        found = [p for net in nets for p in self.places(net) if self.has(*p[1:])]
+        # 途中で期限が来て消えていることもあるので、最後に残っていないかで決める
+        for _, table, name, item in found:
+            nft(["delete", "element", "inet", table, name, f"{{ {item} }}"])
+        return not any(self.has(*p[1:]) for p in found)
+
+
+class Blocks:
+    def __init__(self, limit, max_seconds, max_releases, state=STATE, allow=ALLOW,
+                 load=lambda text: nft(["-f", "-"], text), auto=None, now=time.time):
+        self.limit, self.max_seconds, self.max_releases = limit, max_seconds, max_releases
+        self.state, self.allow_file = state, allow
+        self.load, self.auto, self.now = load, auto or Auto(), now
+        self.blocks = {}        # 範囲 -> 期限の時刻
+        self.passes = {}        # 自動遮断から外した範囲 -> 入れ直させない期限の時刻
+
+    def alive(self, items=None):
+        now = self.now()
+        return {n: t for n, t in (self.blocks if items is None else items).items() if t > now}
+
+    def restore(self):
+        """前に残した遮断を、もう一度確かめてから、残りの時間で入れ直す"""
+        try:
+            fd = os.open(self.state, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(fd, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            now = self.now()
+            for name, into, count, longest in (("blocks", self.blocks, self.limit, self.max_seconds),
+                                               ("passes", self.passes, self.max_releases, MAX_RELEASE)):
+                for text, until in saved[name].items():
+                    net = parse_target(text)
+                    if type(until) is int and until > now and not overlaps(net, RESERVED) and len(into) < count:
+                        # 時計がずれて期限が延びないようにする
+                        into[net] = min(until, int(now) + longest)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, Refused) as e:
+            log(f"[manual error] cannot read the saved blocks: {type(e).__name__}")
+        self.apply(self.blocks)
+        self.enforce(fresh=True)
+        log(f"[manual start] restored={len(self.blocks)} released={len(self.passes)} max={self.limit}")
+
+    def enforce(self, fresh=False):
+        """解除した相手が自動遮断に入れ直されていれば外す。表が作り直されていたら、調べ直して 1 度だけやり直す"""
+        self.passes = self.alive(self.passes)
+        if not self.passes:
+            return True
+        try:
+            if fresh:
+                self.auto.find()
+            if self.auto.remove(self.passes):
+                return True
+            self.auto.find()
+            return self.auto.remove_each(self.passes)
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+            log(f"[manual error] cannot read the automatic blocks: {type(e).__name__}")
+            return False
+
+    def apply(self, blocks):
+        try:
+            allow = load_allow(self.allow_file)
+        except (OSError, ValueError) as e:
+            log(f"[manual error] cannot read {self.allow_file}: {type(e).__name__}")
+            raise Refused("failed") from None
+        if not self.load(render(blocks, allow, self.now())):
+            raise Refused("failed")
+
+    def change(self, blocks, passes):
+        """入れてから残す。残せなければ元に戻す (起動し直したときに、違うものが戻らないように)"""
+        self.apply(blocks)
+        try:
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.state), prefix=".blocks.")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump({"blocks": {show(n): t for n, t in blocks.items()},
+                           "passes": {show(n): t for n, t in passes.items()}}, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.state)
+        except OSError as e:
+            log(f"[manual error] cannot save the blocks: {type(e).__name__}")
+            self.apply(self.blocks)
+            raise Refused("failed") from None
+        self.blocks, self.passes = blocks, passes
+
+    def covered(self, net, blocks, required=False):
+        """net をまだ止めているもの。ほかの表を読めなければ、required なら断り、でなければ手動の分だけ"""
+        manual = ["manual"] * any(net.version == n.version and net.subnet_of(n) for n in blocks)
+        try:
+            self.auto.find()
+            return manual + self.auto.holding(net)
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
+            log(f"[manual error] cannot read the automatic blocks: {type(e).__name__}")
+            if required:
+                raise Refused("failed") from None
+            return manual
+
+    def block(self, target, seconds, client):
+        net = parse_target(target)
+        if type(seconds) is not int or not MIN_SECONDS <= seconds <= self.max_seconds:
+            raise Refused("bad")
+        if overlaps(net, RESERVED) or not net.is_global:
+            raise Refused("reserved")
+        if client is not None and client in net:
+            raise Refused("self")
+        try:
+            allow = load_allow(self.allow_file)
+        except (OSError, ValueError):
+            raise Refused("failed") from None
+        if any(net.version == n.version and net.subnet_of(n) for n in allow):
+            raise Refused("allow")
+        blocks = self.alive()
+        if net not in blocks and len(blocks) >= self.limit:
+            raise Refused("full")
+        blocks[net] = int(self.now()) + seconds
+        # 遮断すると決めた相手は、自動遮断からも外したままにしない
+        passes = {n: t for n, t in self.alive(self.passes).items() if not overlaps(n, [net])}
+        self.change(blocks, passes)
+        return net, {"ok": True, "result": "blocked", "covered": []}
+
+    def unblock(self, target):
+        net = parse_target(target)
+        blocks = self.alive()
+        found = blocks.pop(net, None) is not None
+        # 記録に無くても入れ直し、表と記録を揃える
+        self.change(blocks, self.alive(self.passes))
+        return net, {"ok": True, "result": "unblocked" if found else "not_found", "covered": self.covered(net, blocks)}
+
+    def release(self, target, seconds):
+        net = parse_target(target)
+        if (net.version, net.prefixlen) not in AUTO_SETS:
+            raise Refused("bad")
+        if type(seconds) is not int or not MIN_RELEASE <= seconds <= MAX_RELEASE:
+            raise Refused("bad")
+        if overlaps(net, RESERVED) or not net.is_global:
+            raise Refused("reserved")
+        passes = self.alive(self.passes)
+        held = self.covered(net, self.alive(), required=True)
+        exact = [p for p in self.auto.places(net) if self.auto.has(*p[1:])]
+        if not exact and net not in passes:
+            return net, {"ok": True, "result": "not_found", "covered": held}
+        if net not in passes and len(passes) >= self.max_releases:
+            raise Refused("full")
+        passes[net] = int(self.now()) + seconds
+        before = self.passes
+        self.change(self.alive(), passes)
+        if not self.enforce():
+            self.change(self.alive(), before)
+            raise Refused("failed")
+        return net, {"ok": True, "result": "released", "covered": self.covered(net, self.alive())}
+
+    def answer(self, request, root, client):
+        """要求 1 つに答える。root でなければ block、unblock、release だけ"""
+        op = request.get("op")
+        who = "root" if root else "ssh"
+        try:
+            if op == "block" and set(request) == {"op", "target", "seconds"}:
+                net, reply = self.block(request["target"], request["seconds"], client)
+                log(f"[manual block] SRC={show(net)} SECONDS={request['seconds']} BY={who}")
+            elif op == "unblock" and set(request) == {"op", "target"}:
+                net, reply = self.unblock(request["target"])
+                log(f"[manual unblock] SRC={show(net)} RESULT={reply['result']} BY={who}")
+            elif op == "release" and set(request) == {"op", "target", "seconds"}:
+                net, reply = self.release(request["target"], request["seconds"])
+                log(f"[manual release] SRC={show(net)} SECONDS={request['seconds']} RESULT={reply['result']} BY={who}")
+            elif root and request == {"op": "list"}:
+                now = self.now()
+                reply = {"ok": True, **{name: {show(n): int(t - now) for n, t in self.alive(items).items()}
+                                        for name, items in (("blocks", self.blocks), ("passes", self.passes))}}
+            elif root and request == {"op": "clear"}:
+                count = len(self.alive())
+                self.change({}, {})
+                reply = {"ok": True, "result": "cleared", "count": count}
+                log(f"[manual clear] COUNT={count} BY={who}")
+            else:
+                raise Refused("bad")
+        except Refused as e:
+            reply = {"ok": False, "code": str(e)}
+            log(f"[manual refuse] CODE={e} BY={who}")
+        return reply
+
+
+def read_line(fd):
+    """1 行だけを、上限の長さと時間まで読む"""
+    data, end = b"", time.monotonic() + WAIT
+    while b"\n" not in data and len(data) <= MAX_LINE:
+        left = end - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            raise Refused("bad")
+        part = os.read(fd, MAX_LINE + 1 - len(data))
+        if not part:
+            break
+        data += part
+    if len(data) > MAX_LINE:
+        raise Refused("bad")
+    return data.split(b"\n", 1)[0]
+
+
+def parse_request(line):
+    """gate が包んだ要求。client は sshd が知らせた相手のアドレス"""
+    try:
+        outer = json.loads(line)
+        client, request = outer["client"], json.loads(outer["request"])
+        client = None if client is None else ipaddress.ip_address(client.split("%", 1)[0])
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise Refused("bad") from None
+    if not isinstance(request, dict):
+        raise Refused("bad")
+    if client is not None and client.version == 6 and client.ipv4_mapped:
+        client = client.ipv4_mapped
+    return client, request
+
+
+def serve(args):
+    if os.environ.get("LISTEN_FDS") != "1":
+        raise SystemExit("[manual error] start this with hell-defense-manual.socket")
+    listener = socket.socket(fileno=3)
+    # 1 つでも止めたままの相手がいると、ほかの要求を待たせる。待つのは WAIT 秒まで
+    blocks = Blocks(args.max, args.max_hours * 3600, args.max_releases)
+    try:
+        blocks.restore()
+    except Refused:
+        raise SystemExit("[manual error] cannot load the nftables table") from None
+    recent = collections.deque()
+    checked = ticked = time.monotonic()
+    while True:
+        ready = select.select([listener], [], [], TICK if blocks.passes else CHECK_EVERY)[0]
+        # 要求が続いていても、見回りは止めない
+        if time.monotonic() - ticked >= TICK:
+            ticked = time.monotonic()
+            blocks.enforce()
+        if time.monotonic() - checked >= CHECK_EVERY:
+            checked = time.monotonic()
+            if not nft(["list", "table", "inet", TABLE]):
+                log("[manual restore] the table was gone")
+                blocks.apply(blocks.alive())
+        if not ready:
+            continue
+        conn, _ = listener.accept()
+        with conn:
+            _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            root = uid == 0
+            now = time.monotonic()
+            while recent and now - recent[0] >= 60:
+                recent.popleft()
+            busy = not root and len(recent) >= PER_MINUTE
+            if not root and not busy:
+                recent.append(now)
+            try:
+                # 断るときも読む。読まずに閉じると、相手には答えでなく切断が届く
+                line = read_line(conn.fileno())
+                if busy:
+                    raise Refused("busy")
+                client, request = parse_request(line)
+                if not root and client is None:
+                    raise Refused("bad")
+                reply = blocks.answer(request, root, client)
+            except Refused as e:
+                reply = {"ok": False, "code": str(e)}
+            except OSError:
+                continue
+            try:
+                conn.settimeout(WAIT)
+                conn.sendall(json.dumps(reply).encode() + b"\n")
+            except OSError:
+                pass    # 答えを待たずに切った
+
+
+def ask(client, request):
+    """窓口に渡して、答えの 1 行を返す"""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(60)
+        s.connect(SOCKET)
+        s.sendall(json.dumps({"client": client, "request": request}).encode() + b"\n")
+        with s.makefile("rb") as fh:
+            return fh.readline(1024 * 1024)
+
+
+def gate():
+    """強制コマンド。SSH_ORIGINAL_COMMAND は読まない"""
+    try:
+        line = read_line(0).decode("utf-8")
+        client = os.environ.get("SSH_CONNECTION", "").split(" ")[0]
+        reply = ask(client, line)
+    except (Refused, UnicodeDecodeError):
+        reply = b'{"ok": false, "code": "bad"}\n'
+    except OSError:
+        reply = b'{"ok": false, "code": "failed"}\n'
+    sys.stdout.buffer.write(reply)
+    sys.stdout.flush()
+
+
+def human(request):
+    try:
+        reply = json.loads(ask(None, json.dumps(request)))
+    except (OSError, ValueError) as e:
+        sys.exit(f"窓口 ({SOCKET}) につながらない: {e} (root で使う。systemctl status hell-defense-manual)")
+    if not reply.get("ok"):
+        sys.exit(f"断られた: {reply.get('code')}")
+    if "blocks" in reply:
+        for title, items in (("遮断", reply["blocks"]), ("自動遮断から外した", reply["passes"])):
+            for target, left in sorted(items.items()):
+                print(f"{title}\t{target}\tあと {left // 3600} 時間 {left % 3600 // 60} 分")
+    else:
+        print({"unblocked": "解除した", "released": "自動遮断から外した", "not_found": "遮断していない",
+               "cleared": f"{reply.get('count')} 件を解除した"}.get(reply["result"], reply["result"]))
+        if reply.get("covered"):
+            print("まだ止めているもの: " + "、".join(reply["covered"]))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("serve")
+    s.add_argument("--max", type=int, required=True)
+    s.add_argument("--max-hours", type=int, required=True)
+    s.add_argument("--max-releases", type=int, required=True)
+    sub.add_parser("gate")
+    sub.add_parser("list")
+    sub.add_parser("clear")
+    sub.add_parser("unblock").add_argument("target")
+    sub.add_parser("release").add_argument("target")
+    args = p.parse_args()
+    if args.command == "serve":
+        serve(args)
+    elif args.command == "gate":
+        gate()
+    elif args.command == "unblock":
+        human({"op": "unblock", "target": args.target})
+    elif args.command == "release":
+        human({"op": "release", "target": args.target, "seconds": MAX_RELEASE})
+    else:
+        human({"op": args.command})
+
+
+if __name__ == "__main__":
+    main()

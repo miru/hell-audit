@@ -1,0 +1,173 @@
+- name: python3 があるか
+  ansible.builtin.stat:
+    path: /usr/bin/python3
+  register: helldef_portscan_python
+
+- name: python3 が無ければ止まる
+  ansible.builtin.assert:
+    that: helldef_portscan_python.stat.exists
+    fail_msg: 遮断を延ばすスクリプトに、/usr/bin/python3 が要る
+    quiet: true
+
+- name: nftables を入れる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: packages
+  vars:
+    helldef_want: [nftables]
+
+- name: systemd-journal のグループがあるか (サービスが journald を読む)
+  ansible.builtin.getent:
+    database: group
+    key: systemd-journal
+
+- name: 前から入っているか
+  ansible.builtin.command:
+    argv: [systemctl, is-active, hell-defense-portscan.service]
+  register: helldef_portscan_was
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: 安全装置
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: arm
+  when: not ansible_check_mode
+  vars:
+    guard_name: portscan
+    guard_prepare: |
+      rm -rf /var/lib/hell-defense/rollback/portscan /var/lib/hell-defense/rollback/portscan.nft
+      mkdir -m 0700 /var/lib/hell-defense/rollback/portscan
+      {% for f in helldef_portscan_files %}
+      if [ -e '{{ f.dest }}' ]; then cp -a '{{ f.dest }}' '/var/lib/hell-defense/rollback/portscan/{{ f.name }}'; fi
+      {% endfor %}
+    guard_script: |
+      R=/var/lib/hell-defense/rollback/portscan
+      if [ ! -e "$R/ban-unit" ]; then
+        systemctl disable --now hell-defense-portscan-ban.service
+      fi
+      {% if helldef_portscan_was.stdout != 'active' %}
+      systemctl disable --now hell-defense-portscan.service
+      {% endif %}
+      {% for f in helldef_portscan_files %}
+      if [ -e "$R/{{ f.name }}" ]; then cp -a "$R/{{ f.name }}" '{{ f.dest }}'; else rm -f '{{ f.dest }}'; fi
+      {% endfor %}
+      systemctl daemon-reload
+      {% if helldef_portscan_was.stdout == 'active' %}
+      systemctl reload hell-defense-portscan.service
+      if [ -e "$R/ban-unit" ]; then systemctl reset-failed hell-defense-portscan-ban.service; systemctl restart hell-defense-portscan-ban.service; fi
+      {% else %}
+      nft list table inet hell_portscan >/dev/null 2>&1 && nft delete table inet hell_portscan
+      {% endif %}
+
+- name: 規則
+  ansible.builtin.template:
+    src: portscan.nft.j2
+    dest: /etc/hell-defense/portscan.nft
+    owner: root
+    group: root
+    mode: "0644"
+    validate: nft -c -f %s
+  register: helldef_portscan_file
+
+- name: ユニット
+  ansible.builtin.template:
+    src: hell-defense-portscan.service.j2
+    dest: /etc/systemd/system/hell-defense-portscan.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: helldef_portscan_unit
+
+- name: 遮断を延ばす設定
+  ansible.builtin.copy:
+    content: >-
+      {{ {'source': 'portscan',
+          'ban_seconds': helldef_portscan_ban_hours | int * 3600,
+          'repeat_ban_days': helldef_portscan_repeat_ban_days | map('int') | list,
+          'repeat_forget_days': helldef_portscan_repeat_forget_days | int,
+          'allow_file': '/etc/hell-defense/allow.txt'} | to_nice_json }}
+    dest: /etc/hell-defense/portscan.json
+    owner: root
+    group: root
+    mode: "0644"
+  register: helldef_portscan_json
+
+- name: 遮断を延ばすスクリプト
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../hell_defense_base/files/hell-defense-ban"
+    dest: /usr/local/sbin/hell-defense-portscan-ban
+    owner: root
+    group: root
+    mode: "0755"
+  register: helldef_portscan_script
+
+- name: 遮断を延ばすサービス
+  ansible.builtin.copy:
+    src: hell-defense-portscan-ban.service
+    dest: /etc/systemd/system/hell-defense-portscan-ban.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: helldef_portscan_ban_unit
+
+- name: systemd に読ませる
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: (helldef_portscan_unit is changed or helldef_portscan_ban_unit is changed) and not ansible_check_mode
+
+- name: 動かす
+  ansible.builtin.systemd_service:
+    name: hell-defense-portscan.service
+    enabled: true
+    state: started
+  register: helldef_portscan_started
+  when: not ansible_check_mode
+
+# 読み直すと集合が空になり、遮断を延ばすサービスが控えから戻す。規則か、遮断の長さが変わったときだけ
+# (短くしたときに、前の長い遮断を表に残さない)
+- name: 読み直す
+  ansible.builtin.systemd_service:
+    name: hell-defense-portscan.service
+    state: reloaded
+  register: helldef_portscan_reloaded
+  when: >-
+    not ansible_check_mode and helldef_portscan_started is not changed and
+    (helldef_portscan_file is changed or helldef_portscan_unit is changed or helldef_portscan_json is changed)
+
+# 読み直したときは、もう起動し直している。allow.txt は起動のときに読む (変われば規則も変わるので、読み直す)
+- name: 遮断を延ばすサービスを (起動し直して) 動かす
+  ansible.builtin.systemd_service:
+    name: hell-defense-portscan-ban.service
+    enabled: true
+    state: >-
+      {{ 'restarted' if helldef_portscan_reloaded is not changed and
+         (helldef_portscan_script is changed or helldef_portscan_ban_unit is changed)
+         else 'started' }}
+  when: not ansible_check_mode
+
+# 起動してすぐに nft を確かめ、できなければ終わる (10 秒ごとに起動し直す)
+- name: 遮断を延ばすサービスが動き続けているか
+  ansible.builtin.command:
+    argv: [systemctl, is-active, hell-defense-portscan-ban.service]
+  register: helldef_portscan_ban_active
+  changed_when: false
+  until: helldef_portscan_ban_active.stdout == 'active'
+  retries: 5
+  delay: 2
+  when: not ansible_check_mode
+
+- name: 確かめる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: confirm
+  when: not ansible_check_mode
+  vars:
+    guard_name: portscan
+    guard_check:
+      - /bin/sh
+      - -c
+      - >-
+        nft list chain inet hell_portscan input >/dev/null &&
+        systemctl is-active -q hell-defense-portscan-ban.service

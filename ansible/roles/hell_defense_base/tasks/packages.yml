@@ -1,0 +1,49 @@
+# 部品のパッケージを入れる。
+#   helldef_want: 部品の名前のリスト (vars/<OS>.yml の packages のキー)
+- name: この OS で使える部品か
+  ansible.builtin.assert:
+    that: helldef_os.packages[item] | default([]) | length > 0
+    fail_msg: "{{ item }} は {{ ansible_facts.distribution }} では使えない (roles/hell_defense_base/vars/{{ ansible_facts.os_family }}.yml)"
+    quiet: true
+  loop: "{{ helldef_want }}"
+
+- name: EPEL が要るか
+  ansible.builtin.set_fact:
+    helldef_need_epel: "{{ helldef_want | intersect(helldef_os.epel) | list }}"
+
+- name: EPEL
+  when: helldef_need_epel | length > 0
+  block:
+    - name: 有効なリポジトリ
+      ansible.builtin.command:
+        argv: [dnf, -q, repolist, --enabled]
+      register: helldef_repos
+      changed_when: false
+      check_mode: false
+
+    - name: EPEL が無効なら、有効にしてよいか
+      ansible.builtin.assert:
+        that: helldef_repos.stdout is search('(?m)^epel\\s') or helldef_epel | bool
+        fail_msg: >-
+          {{ helldef_need_epel | join('、') }} は EPEL にしか無いが、EPEL が有効になっていない。
+          helldef_epel が false なので、EPEL を足さない。手で EPEL を有効にするか、helldef_epel を true にする
+        quiet: true
+
+    - name: EPEL を有効にする
+      ansible.builtin.dnf:
+        name: epel-release
+        state: present
+      when: helldef_repos.stdout is not search('(?m)^epel\\s')
+
+- name: パッケージを入れる
+  ansible.builtin.package:
+    name: "{{ helldef_want | map('extract', helldef_os.packages) | flatten }}"
+    state: present
+  when: ansible_facts.os_family != 'Debian'
+
+- name: パッケージを入れる (推奨のパッケージは入れない)
+  ansible.builtin.apt:
+    name: "{{ helldef_want | map('extract', helldef_os.packages) | flatten }}"
+    state: present
+    install_recommends: false
+  when: ansible_facts.os_family == 'Debian'

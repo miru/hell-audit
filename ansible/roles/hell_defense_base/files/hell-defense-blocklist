@@ -1,0 +1,233 @@
+#!/usr/bin/python3 -I
+"""hell-defense: アドレスの一覧から、遮断の nftables のテーブルを作り直す (scanblock、geoblock が使う)。
+
+    hell-defense-blocklist --name scanblock --priority 10 --list /etc/hell-defense/scanblock.txt \\
+        --inbound /var/lib/hell-defense-scanblock/learned.txt
+    hell-defense-blocklist --name geoblock --priority 9 --accept /var/lib/hell-defense-geoblock \\
+        --accepted /var/lib/hell-defense/geoblock --max-shrink 0.2
+
+一覧は 1 行に 1 つの IP アドレスか CIDR (# から後と、タブから後は読まない)。一覧は root でない
+サービスが書くこともあるので、ここで確かめる: 読めない行、グローバルでないアドレス、
+/etc/hell-defense/allow.txt と、グローバルでない特別な範囲 (RESERVED) に重なる部分は入れない
+(範囲は、重なる部分だけを抜く。0.0.0.0/2 のような広い範囲が、中の 10/8 や Tailscale の 100.64/10 を止めない)。
+一覧はリンクをたどらず、ふつうのファイルだけを、上限の大きさまで読む。
+--list の相手は入る、出る、通り抜けのすべてで止める。--inbound の相手 (ログから学んだもの) は、入ってくる
+ものだけを止める。送信元は偽れるので、学んだ相手を宛先として止めると、偽ったパケット 1 つで DNS や
+パッケージのミラーへの通信を止めさせられるため。
+--accept は、取ってきた一覧 (v4.txt と v6.txt) を、前に受け入れた一覧 (--accepted) と比べ、
+減り方が --max-shrink を超えなければ受け入れてから読み込む。超えれば、前の一覧のまま止まる。
+テーブルは inet hell_<name> だけを作り直し、ほかのテーブル (ufw、firewalld など) には触らない。
+"""
+import argparse, io, ipaddress, os, shutil, stat, subprocess, sys, tempfile
+
+ALLOW = "/etc/hell-defense/allow.txt"
+NFT = "/usr/sbin/nft"
+MAX_LINES = 2_000_000
+# 一覧のファイルの上限 (1 行 50 バイトほどで MAX_LINES 行)
+MAX_BYTES = 128 * 1024 * 1024
+# グローバルでない特別な範囲。is_global は範囲全体でしか見ないので、中に含まれる分をここで抜く
+RESERVED = [ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+    "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16",
+    "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3",
+    "::/127", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23",
+    "2001:db8::/32", "2002::/16", "fc00::/7", "fe80::/10", "ff00::/8",
+)]
+
+
+def say(msg):
+    print(f"[{ARGS.name}] {msg}", flush=True)
+
+
+def open_list(path):
+    """ふつうのファイルだけを、リンクをたどらず、待たずに開く。無ければ None。
+    一覧のフォルダは root でないサービスが書けるので、リンクや名前付きパイプを置かれても、
+    root のこのスクリプトがほかのファイルを読んだり、止まったりしないようにする"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES:
+        os.close(fd)
+        raise OSError(f"{path}: ふつうのファイルでないか、大きすぎる")
+    return os.fdopen(fd, "rb")
+
+
+def read_list(path, bad):
+    nets = []
+    fb = open_list(path)
+    if fb is None:
+        return nets
+    with io.TextIOWrapper(fb, encoding="ascii", errors="replace") as fh:
+        for n, line in enumerate(fh):
+            if n >= MAX_LINES:
+                say(f"{path}: {MAX_LINES} 行より後は読まない")
+                break
+            item = line.split("#", 1)[0].split("\t", 1)[0].strip()
+            if not item:
+                continue
+            try:
+                net = ipaddress.ip_network(item, strict=False)
+            except ValueError:
+                bad[0] += 1
+                continue
+            if not net.is_global:
+                bad[1] += 1
+                continue
+            nets.append(net)
+    return nets
+
+
+def without(nets, allow):
+    out = []
+    for net in nets:
+        parts = [net]
+        for keep in allow:
+            nxt = []
+            for p in parts:
+                if p.version != keep.version or not p.overlaps(keep):
+                    nxt.append(p)
+                elif p.subnet_of(keep):
+                    pass
+                else:
+                    nxt.extend(p.address_exclude(keep))
+            parts = nxt
+        out.extend(parts)
+    return out
+
+
+def render(v4, v6, in4, in6):
+    name, prio = ARGS.name, ARGS.priority
+    def elements(nets):
+        if not nets:
+            return ""
+        return "\t\telements = {\n\t\t\t" + ",\n\t\t\t".join(map(str, nets)) + "\n\t\t}\n"
+    def sets(prefix, a4, a6):
+        return f"""\tset {prefix}v4 {{
+\t\ttype ipv4_addr
+\t\tflags interval
+\t\tauto-merge
+{elements(a4)}\t}}
+\tset {prefix}v6 {{
+\t\ttype ipv6_addr
+\t\tflags interval
+\t\tauto-merge
+{elements(a6)}\t}}
+"""
+    return f"""#!/usr/sbin/nft -f
+# hell-defense: {name} (hell-defense-blocklist が作る。手で変えない)。IPv4 {len(v4)} 件、IPv6 {len(v6)} 件、入るものだけ IPv4 {len(in4)} 件、IPv6 {len(in6)} 件
+table inet hell_{name}
+delete table inet hell_{name}
+
+table inet hell_{name} {{
+{sets("", v4, v6)}{sets("in", in4, in6)}\tchain input {{
+\t\ttype filter hook input priority filter - {prio}; policy accept;
+\t\tip saddr @v4 limit rate 20/minute burst 40 packets log prefix "[nft {name} in] " level info
+\t\tip6 saddr @v6 limit rate 20/minute burst 40 packets log prefix "[nft {name} in] " level info
+\t\tip saddr @v4 counter drop
+\t\tip6 saddr @v6 counter drop
+\t\tip saddr @inv4 limit rate 20/minute burst 40 packets log prefix "[nft {name} in] " level info
+\t\tip6 saddr @inv6 limit rate 20/minute burst 40 packets log prefix "[nft {name} in] " level info
+\t\tip saddr @inv4 counter drop
+\t\tip6 saddr @inv6 counter drop
+\t}}
+\tchain forward {{
+\t\ttype filter hook forward priority filter - {prio}; policy accept;
+\t\tip saddr @v4 counter drop
+\t\tip6 saddr @v6 counter drop
+\t\tip saddr @inv4 counter drop
+\t\tip6 saddr @inv6 counter drop
+\t\tip daddr @v4 counter drop
+\t\tip6 daddr @v6 counter drop
+\t}}
+\tchain output {{
+\t\ttype filter hook output priority filter - {prio}; policy accept;
+\t\tip daddr @v4 limit rate 60/minute burst 60 packets log prefix "[nft {name} out] " level warn
+\t\tip6 daddr @v6 limit rate 60/minute burst 60 packets log prefix "[nft {name} out] " level warn
+\t\tip daddr @v4 counter drop
+\t\tip6 daddr @v6 counter drop
+\t}}
+}}
+"""
+
+
+def count(dirpath):
+    bad = [0, 0]
+    return sum(len(read_list(os.path.join(dirpath, f), bad)) for f in ("v4.txt", "v6.txt"))
+
+
+def accept():
+    """取ってきた一覧を確かめて、受け入れた一覧に写す。写さないときは False"""
+    new = count(ARGS.accept)
+    if new == 0:
+        say(f"{ARGS.accept} に一覧が無いか空なので、受け入れない")
+        return False
+    old = count(ARGS.accepted)
+    if old and new < old * (1 - ARGS.max_shrink):
+        say(f"一覧が {old} 件から {new} 件に減った (上限 {ARGS.max_shrink:.0%})。取り違えとみて、前の一覧のまま")
+        return False
+    os.makedirs(ARGS.accepted, mode=0o700, exist_ok=True)
+    for f in ("v4.txt", "v6.txt"):
+        src = os.path.join(ARGS.accept, f)
+        fd, tmp = tempfile.mkstemp(dir=ARGS.accepted, prefix=".new.")
+        inp = open_list(src)
+        with os.fdopen(fd, "wb") as out:
+            if inp is not None:
+                with inp:
+                    shutil.copyfileobj(inp, out)
+        os.replace(tmp, os.path.join(ARGS.accepted, f))
+    say(f"一覧を受け入れた: {old} 件から {new} 件")
+    return True
+
+
+def main():
+    global ARGS
+    p = argparse.ArgumentParser()
+    p.add_argument("--name", required=True, choices=["scanblock", "geoblock"])
+    p.add_argument("--priority", required=True, type=int, choices=range(1, 100))
+    p.add_argument("--list", action="append", default=[], help="入る、出る、通り抜けのすべてで止める一覧")
+    p.add_argument("--inbound", action="append", default=[], help="入ってくるものだけを止める一覧 (学んだ相手)")
+    p.add_argument("--accept")
+    p.add_argument("--accepted")
+    p.add_argument("--max-shrink", type=float, default=0.2)
+    p.add_argument("--out", default=None, help="作ったテーブルを書く先 (既定: /run/hell-defense/<name>.nft)")
+    p.add_argument("--check", action="store_true", help="読み込まずに、nft -c で確かめるだけ")
+    ARGS = p.parse_args()
+    lists = list(ARGS.list)
+    failed = False
+    if ARGS.accepted:
+        if ARGS.accept and not accept():
+            failed = True
+        lists += [os.path.join(ARGS.accepted, f) for f in ("v4.txt", "v6.txt")]
+    bad = [0, 0]
+    keep = read_list(ALLOW, [0, 0]) + RESERVED
+    def load(paths):
+        nets = []
+        for path in paths:
+            nets += read_list(path, bad)
+        nets = without(nets, keep)
+        return (list(ipaddress.collapse_addresses(n for n in nets if n.version == 4)),
+                list(ipaddress.collapse_addresses(n for n in nets if n.version == 6)))
+    v4, v6 = load(lists)
+    in4, in6 = load(ARGS.inbound)
+    if bad[0] or bad[1]:
+        say(f"読めない行 {bad[0]} 件、グローバルでないアドレス {bad[1]} 件は入れない")
+    out = ARGS.out or f"/run/hell-defense/{ARGS.name}.nft"
+    os.makedirs(os.path.dirname(out), mode=0o755, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out), prefix=f".{ARGS.name}.")
+    with os.fdopen(fd, "w") as fh:
+        fh.write(render(v4, v6, in4, in6))
+    os.chmod(tmp, 0o644)
+    if subprocess.run([NFT, "-c", "-f", tmp]).returncode != 0:
+        os.unlink(tmp)
+        sys.exit(f"[{ARGS.name}] nft -c で確かめられなかったので、読み込まない")
+    os.replace(tmp, out)
+    if not ARGS.check:
+        subprocess.run([NFT, "-f", out], check=True)
+        say(f"読み込んだ: IPv4 {len(v4)} 件、IPv6 {len(v6)} 件、入るものだけ IPv4 {len(in4)} 件、IPv6 {len(in6)} 件")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

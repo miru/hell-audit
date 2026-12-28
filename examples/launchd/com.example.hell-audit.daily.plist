@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 毎日の流れを動かす launchd の設定のサンプル (macOS の監査サーバー)。
+     ~/Library/LaunchAgents/ に置き、/path/to と /Users/you を自分のものに書き換えてから、次で動かす
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.hell-audit.daily.plist -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.example.hell-audit.daily</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/hell-audit/tools/daily-audit.sh</string>
+    <string>/Users/you/.config/hell-audit/daily.sh</string>
+  </array>
+  <!-- サーバーの報告が届いた後の時刻にする -->
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>6</integer><key>Minute</key><integer>30</integer></dict>
+  <key>StandardErrorPath</key><string>/Users/you/hell-audit/daily.log</string>
+</dict>
+</plist>

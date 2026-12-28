@@ -1,0 +1,18 @@
+# Ubuntu: ufw に規則を足す・外す。
+#   helldef_fw_add: 足す規則、helldef_fw_del: 外す規則 (main.yml が present / absent から決める)
+- name: ufw を入れる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: packages
+  vars:
+    helldef_want: [ufw]
+  when: helldef_firewall == 'present'
+
+- name: ufw があるか
+  ansible.builtin.stat:
+    path: /usr/sbin/ufw
+  register: helldef_fw_ufw
+
+- name: 規則を入れる・外す
+  ansible.builtin.include_tasks: ufw-apply.yml
+  when: helldef_fw_ufw.stat.exists or helldef_firewall == 'present'

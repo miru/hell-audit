@@ -1,0 +1,166 @@
+# Web の探査の自動遮断。nginx が要求に印を付けて journald に出し (SYSLOG_IDENTIFIER=webscan)、
+# hell-defense-webscan-ban.service が数えて、nftables の表 inet hell_webscan に入れて遮断する。
+# present: 入れる。absent: 外す。空 (既定) なら何もしない。サーバーごとに host_vars で書く。
+# nginx が入っていて、要求のログを http { } の段で書いているサーバーが対象 (server { } の中に
+# access_log を書いたサイトは、そこで上書きされて印のログが出ない。そのサイトには
+# 「access_log syslog:server=unix:/dev/log,tag=webscan,severity=info,nohostname hell_webscan if=$hell_webscan;」を足す)
+# 遮断しない相手は /etc/hell-defense/allow.txt (hell_defense_base の helldef_allow など)
+helldef_webscan: ""
+
+# --- 印 ---------------------------------------------------------------------------------
+# trap: このサーバーに無い機器やアプリだけが持つ名前。1 回で遮断する。ホストごとに書く (既定は空)。
+# 入れてよいのは、(1) 特定の機器や製品だけが持つ名前で、(2) このサーバーに無く、(3) ブラウザや
+# 検索のクローラーが自分からは取りに来ない名前だけ。本当に使っているアプリの名前を入れると、
+# 利用者を 1 回で遮断する。パスの区切り (/) の後ろにあり、後ろが 終わり、/、?、. のときだけ当たる。
+# 例: [boaform, hnap1, gponform, goform, setup.cgi, wp-login, wp-admin, xmlrpc, phpmyadmin, adminer,
+#      vendor/phpunit, actuator, solr, geoserver, _ignition, developmentserver, server-status, id_rsa]
+helldef_webscan_trap: []
+
+# 機器やアプリの名前 (監査の nginx モジュールの APP_NAMES と同じ)。本当に使っているサーバーもあるので、
+# エラー (4xx、5xx) を返したときだけ probe にする。当たり方は trap と同じ。
+# wp-content、wp-json、cdn-cgi、autodiscover は、探していない相手もエラーになる所を開くので入れない
+helldef_webscan_apps:
+  - boaform
+  - hnap1
+  - gponform
+  - goform
+  - setup.cgi
+  - cgi-bin
+  - wp-admin
+  - wp-login
+  - wp-includes
+  - xmlrpc
+  - phpmyadmin
+  - pma
+  - myadmin
+  - mysqladmin
+  - adminer
+  - vendor/phpunit
+  - actuator
+  - solr
+  - owa
+  - manager/html
+  - geoserver
+  - _ignition
+  - developmentserver
+  - server-status
+  - id_rsa
+
+# probe: 隠しファイル (パスのどこかの /.<名前> で始まるもの)。公開することの無い、秘密の入るもの
+helldef_webscan_hidden: [env, git, svn, hg, bzr, aws, ssh, docker, vscode, idea, ds_store, htaccess, htpasswd]
+
+# probe: バックアップと書きかけのファイルの拡張子 (パスの終わりか ? の前)。
+# zip や tar.gz を配っているサイトがあるので、圧縮ファイルは既定に入れない
+helldef_webscan_backup_ext: [sql, bak, old, orig, swp, save]
+
+# probe: このサーバーに無い実行形式の拡張子。PHP などを置くサイトでは使えないので、既定は空。
+# 静的なサイトの例: [php, php5, php7, phtml, asp, aspx, ashx, jsp, jspa, cgi, pl, do, action]
+helldef_webscan_probe_ext: []
+
+# probe: このサーバーに無い、よく探される先頭のフォルダ。ほかのサイトにはふつうにある名前なので
+# 既定は空。例: [api, admin, login, register, config, backend, server, src, shell]
+helldef_webscan_probe_dirs: []
+
+# probe: さかのぼり (../ と %2e%2e)、制御文字 (%00 %0a %0d)、/etc/passwd、jndi: と、
+# プロキシとして使えるかの確認 (CONNECT と、スキームとホストの付いた絶対 URI) は、いつも数える。
+# どれも、ふつうのブラウザ、クローラー、Let's Encrypt は送らない
+
+# 印を付けない要求のパスの先頭 (Let's Encrypt の検証など)。英数字と . _ / - だけ
+helldef_webscan_ignore_prefixes: [/.well-known/acme-challenge/]
+# クエリ (? の後ろ) を見ない要求のパスの先頭。クエリに URL や検索の語が入るアプリ (/app/add?url=... など) の
+# 利用者を遮断しないため。パスは見るので、/app/.env のような探査には印が付く。大文字と小文字を区別する。
+# 英数字と . _ / - だけ。/ で終わらせる (/app と書くと /apps/ にも当たる)。例: [/app/]
+helldef_webscan_ignore_query_prefixes: []
+
+# bad: この応答コードは壊れた要求 (400、使えないメソッド 405、長すぎる URI 414、大きすぎるヘッダー 494、
+# HTTPS のポートへの平文 497)
+helldef_webscan_bad_status: [400, 405, 414, 494, 497]
+# waf と attack: ModSecurity が止めた要求の応答コード。hell_defense_modsecurity の
+# helldef_modsecurity_block_status と helldef_modsecurity_critical_status に合わせる。
+# 444 は nginx の「応答を返さずに切る」で、サイトの設定が return 444 を使っていると (名前の分からない
+# 要求を断る default_server など)、その要求にも attack が付き、1 回で遮断する。その場合は [] にする
+helldef_webscan_waf_status: [406]
+helldef_webscan_attack_status: [444]
+
+# notfound: 上のどれにも当たらない要求が 404 になったときの、弱い印。名前の一覧に無い探査を数える。
+# 付けるだけでは遮断しない (遮断に使うかは helldef_webscan_ban_rules)。false なら付けない。
+# journald に、送信元とパス (クエリは除く) が残る。server { } の中に access_log を書いたサイトには、次も足す:
+# 「access_log syslog:server=unix:/dev/log,tag=webscan,severity=debug,nohostname hell_webscan_notfound if=$hell_webscan_notfound;」
+helldef_webscan_notfound: true
+# notfound を付けないパスの先頭。ブラウザと検索のクローラーが、自分から取りに来るもの
+helldef_webscan_notfound_ignore: [/favicon.ico, /robots.txt, /sitemap.xml, /apple-touch-icon]
+# 同じく /.well-known/ の下の名前。IANA に登録された名前のうち、ブラウザ、クローラー、ふつうのクライアントが
+# 自分から取りに来るもの。apple-app-site-association は登録が無いが、iOS が取りに来る
+helldef_webscan_notfound_well_known:
+  - acme-challenge
+  - api-catalog
+  - apple-app-site-association
+  - appspecific
+  - assetlinks.json
+  - caldav
+  - carddav
+  - change-password
+  - dnt-policy.txt
+  - gpc.json
+  - host-meta
+  - host-meta.json
+  - jmap
+  - matrix
+  - mta-sts.txt
+  - nodeinfo
+  - oauth-authorization-server
+  - oauth-protected-resource
+  - openid-configuration
+  - pki-validation
+  - related-website-set.json
+  - security.txt
+  - tdmrep.json
+  - traffic-advice
+  - webauthn
+  - webfinger
+# 利用者のいるアプリなど、このサーバーで notfound だけを付けないパスの先頭。危険な形の印は、そこでも付く。
+# 英数字と . _ / - だけ。/ で終わらせる。例: [/app/]
+helldef_webscan_notfound_ignore_prefixes: []
+
+# --- 遮断 -------------------------------------------------------------------------------
+# 1 段目: 同じ送信元 (IPv6 は /64) が、helldef_webscan_window 秒の間に、印ごとの回数に届いたら遮断する
+helldef_webscan_window: 600
+helldef_webscan_limits:
+  probe: 3
+  trap: 1
+  bad: 10
+  waf: 3
+  attack: 1
+# 同じ helldef_webscan_window 秒の間の、notfound の違うパスの数 (クエリは除く)。仮の値
+helldef_webscan_notfound_limit: 20
+
+# ゆっくり探す相手: 長い時間でも数える (3600〜604800 秒)。サービスや OS を起動し直しても、journald から数え直す
+helldef_webscan_slow_window: 86400
+#   probe:    同じ送信元の probe の、違うパスの数 (クエリは除く)           → 規則 probe_slow
+#   bad:      同じ送信元の bad の、要求の数。仮の値                         → 規則 bad_slow
+#   notfound: 同じ送信元の notfound の、違うパスの数。仮の値                → 規則 notfound_slow
+#   net:      同じ /24 の probe の、違うパスの数 (IPv4 だけ)。いつも記録だけ → 規則 net_slow
+helldef_webscan_slow_limits:
+  probe: 3
+  bad: 30
+  notfound: 60
+  net: 4
+# 遮断に使う規則。probe_slow、bad_slow、notfound、notfound_slow から選ぶ。書かない規則は、届いたことを
+# 「[webscan watch]」に記録するだけ。正規の利用者が届いていないことを確かめてから足す (手引きの「404 を数える」)。
+# notfound と notfound_slow の遮断は、いつも helldef_webscan_ban_seconds。延ばさず、/24 の 2 段目にも数えない
+helldef_webscan_ban_rules: [probe_slow]
+# 遮断する秒 (1 回目)
+helldef_webscan_ban_seconds: 86400
+# 遮断が明けてからまた届いた相手の、2 回目、3 回目… の遮断の日数 (最長 30)。最後の値で頭打ち。
+# 前の値より短くはできない。[] なら延ばさない。/24 ごとの遮断は、巻き込む相手が多いので延ばさない。
+# 期限の前に人が外した相手は、1 回目に戻す
+helldef_webscan_repeat_ban_days: [7, 30]
+# 遮断が明けてからこの日数のあいだ届かなければ、1 回目に戻す
+helldef_webscan_repeat_forget_days: 30
+# 2 段目: 同じ /24 の違う送信元が、helldef_webscan_ban_seconds の間にこの数だけ 1 段目で遮断されたら、
+# /24 ごと遮断する (IPv4 だけ)。0 なら 2 段目を使わない。クラウドの /24 を丸ごと止めるので、
+# Let's Encrypt の検証元と重なると、その間は証明書の更新に失敗し得る
+helldef_webscan_net_sources: 2
+
+# 遮断を見ない受け口 (lo、VPN、コンテナのブリッジなど)。* はその位置の何文字にも当たる
+helldef_webscan_skip_ifaces: [lo, tailscale0, docker0, "br-*"]

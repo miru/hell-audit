@@ -1,0 +1,53 @@
+# present: 入れる。absent: 外す (集めた報告も消す)
+hellaudit_state: present
+
+# 空なら、配る実行ファイルを、このリポジトリからサーバーの CPU に合わせてビルドする (Ansible を動かすマシンで。
+# rustup が要る)。別の所でビルドしたものを配るときだけ、そのパスを書く (静的にリンクしたもの)
+hellaudit_agent_src: ""
+# hellaudit_agent_src の SHA-256。違うファイルを配らないために、hellaudit_agent_src と一緒に必ず書く
+hellaudit_agent_sha256: ""
+# ビルドするとき、このマシンで使う hell-audit (target/release/hell-audit) も一緒に作り、版を揃える
+hellaudit_build_cli: true
+
+# 集める時刻 (systemd の OnCalendar)。サーバーごとに最大 30 分ずれるが、毎日同じ時刻になる。
+# 「この 24 時間」を数えるモジュールがあるので、1 日 1 回にする
+hellaudit_on_calendar: "*-*-* 05:00:00"
+
+# 標準添付と外部のモジュールのうち、切るもの。書いていないものは使う (ソフトが入っていなければ何もしない)。
+# コアのモジュールは切れない。一覧は docs/modules_ja.md。例: {docker: false, webscan: false}
+# group_vars に全体の分を書き、サーバーごとの違いは host_vars の hellaudit_host_modules に書く (項目ごとに重なる)
+hellaudit_modules: {}
+hellaudit_host_modules: {}
+
+# クレートの CVE を照らす、自分でビルドしたプログラムの Cargo.lock。{名前: サーバーの上の絶対パス}。
+# 読むだけで、ビルドはしない。例: {app1: /srv/app1/Cargo.lock}
+hellaudit_cargo_locks: {}
+
+# true なら、パッケージに入っていないファイルの改ざんを AIDE (0.18 以上。role が入れる) で見る。
+# 最初に入れたときの状態を基準にする。差分は、確かめてから sudo /usr/local/sbin/hell-audit-aide-accept で基準に入れる
+hellaudit_aide: false
+# 見るフォルダ (その下も全部)。リンクでない本当のパスを書く。無いものは、できたときに知らせる
+hellaudit_aide_paths: [/etc, /boot, /usr/local, /opt, /root/.ssh, /var/spool/cron]
+# 見ないもの。AIDE の正規表現で、/ から書く。例: ['/opt/app1/cache/']
+hellaudit_aide_excludes: []
+# 別の道具が AIDE をもう使っているサーバーで、その基準を読むだけで見るとき (hellaudit_aide は false のまま)。
+# 基準は role も agent も作らず、書き換えない。作り直すのは、その道具のコマンドのまま。3 つとも書く。
+#   config: 見る場所と database_in のある AIDE の設定。報告の設定 (report_*) は書いていないもの
+#   database: その database_in の基準のファイル
+#   accepted: 基準を作り直した記録。1 行が、タブ区切りで 時刻、ユーザー、基準の SHA-256、理由
+# 例: {config: /etc/aide/site.conf, database: /var/lib/site-aide/aide.db.gz, accepted: /var/lib/site-aide/accepted.log}
+hellaudit_aide_existing: {}
+
+# 防御の role でない道具が、webscan と同じ形のログで Web の探査を遮断しているとき、そのサービスの unit のファイル。
+# 読むだけで、サービスには触れない。例: /etc/systemd/system/web-ban.service
+hellaudit_webscan_unit: ""
+
+# 報告を送る先 (hell-mon receive のアドレス。例: https://100.64.0.1:8318)。https:// だけ。
+# 空なら、集めるだけで送らない。送るには systemd 244 以上が要る (RHEL 9、Ubuntu 22.04 なら足りる)
+hellaudit_receive_url: ""
+# そのサーバーのトークン (hell-mon receive add <名前> が出したもの)。サーバーごとに違う。
+# 平文で置かず、ansible-vault で暗号化して host_vars に書く
+hellaudit_receive_token: ""
+# 受け口の証明書が自己署名のとき、その証明書 (cert.pem。このコマンドを動かすマシンの上のパス)。
+# 空なら、サーバーの OS が信頼する認証局で確かめる
+hellaudit_receive_ca_src: ""

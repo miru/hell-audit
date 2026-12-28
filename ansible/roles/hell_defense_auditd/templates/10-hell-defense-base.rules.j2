@@ -1,0 +1,11 @@
+## hell-defense: auditd の基本の設定。Ansible (hell_defense_auditd) が置く。手で書き換えない
+## 前の規則を消してから読む
+-D
+## カーネルのバッファ。起動オプションの audit_backlog_limit と同じにする
+-b {{ helldef_auditd_backlog }}
+## バッファがいっぱいのとき、捨てる前に最大 60 秒待つ
+--backlog_wait_time 60000
+## 監査の失敗はカーネルのログに出す (2 は panic なので使わない)
+-f 1
+## 読めない規則があっても、残りを読む (読めなかったことは role が確かめる)
+-c

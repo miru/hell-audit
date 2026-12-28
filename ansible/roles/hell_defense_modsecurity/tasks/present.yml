@@ -1,0 +1,353 @@
+# --- 前提 -------------------------------------------------------------------------------
+# nginx は入れない (Web サーバーを黙って増やさない。RHEL 系の nginx-mod-modsecurity は nginx を引き込む)
+- name: nginx があるか
+  ansible.builtin.stat:
+    path: /usr/sbin/nginx
+  register: helldef_modsec_nginx
+
+- name: nginx が無ければ止まる
+  ansible.builtin.assert:
+    that: helldef_modsec_nginx.stat.exists
+    fail_msg: ModSecurity は nginx のモジュールなので、nginx (ディストリビューションのもの) が要る
+    quiet: true
+
+# CRS はコントローラに置いたアーカイブだけを使う。無いか、SHA-256 が違えば止まる
+- name: CRS のアーカイブ (コントローラ)
+  ansible.builtin.stat:
+    path: "{{ helldef_modsecurity_crs_archive }}"
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  register: helldef_modsec_archive
+
+- name: CRS のアーカイブが無いか、違うものなら止まる
+  ansible.builtin.assert:
+    that:
+      - helldef_modsec_archive.stat.exists
+      - helldef_modsec_archive.stat.checksum | default('') == helldef_modsecurity_crs_sha256
+    fail_msg: >-
+      CRS {{ helldef_modsecurity_crs_version }} のアーカイブが、コントローラの
+      {{ helldef_modsecurity_crs_archive }} に
+      {{ '無い' if not helldef_modsec_archive.stat.exists else 'あるが、SHA-256 が helldef_modsecurity_crs_sha256 と違う (' ~ helldef_modsec_archive.stat.checksum ~ ')' }}。
+      サーバーからは取りに行かない。https://github.com/coreruleset/coreruleset/releases から
+      coreruleset-{{ helldef_modsecurity_crs_version }}-minimal.tar.gz と .asc を取り、署名を確かめてから置くか、
+      helldef_modsecurity_crs_archive で場所を書く (roles/hell_defense_modsecurity/defaults/main.yml)
+    quiet: true
+
+# --- 部品 -------------------------------------------------------------------------------
+- name: 入っているパッケージ
+  ansible.builtin.package_facts:
+    manager: auto
+
+# role が入れたものだけを、外すときに消す
+- name: role が入れる部品
+  ansible.builtin.set_fact:
+    helldef_modsec_new_packages: >-
+      {{ helldef_os.packages.modsecurity | reject('in', ansible_facts.packages) | list }}
+    helldef_modsec_selinux: >-
+      {{ helldef_os.modsecurity_log_selinux_type | length > 0 and
+         (ansible_facts.selinux.status | default('disabled')) == 'enabled' }}
+
+- name: ModSecurity を入れる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: packages
+  vars:
+    helldef_want: "{{ ['modsecurity'] + (['selinux_tools'] if helldef_modsec_selinux else []) }}"
+
+- name: role が入れたパッケージを控える (外すときに消す)
+  ansible.builtin.copy:
+    content: "{{ helldef_modsec_new_packages | to_json }}\n"
+    dest: /var/lib/hell-defense/modsecurity-packages.json
+    owner: root
+    group: root
+    mode: "0600"
+  when: helldef_modsec_new_packages | length > 0 and not ansible_check_mode
+
+# パッケージを入れただけで、nginx の設定にモジュールが入る (次の起動や読み直しから効く)
+- name: モジュールを入れた nginx の設定を確かめる
+  when: not ansible_check_mode
+  block:
+    - name: モジュールを読み込む設定があるか
+      ansible.builtin.stat:
+        path: "{{ helldef_os.modsecurity_module_conf }}"
+      register: helldef_modsec_module
+
+    - name: モジュールを読み込む設定が無ければ止まる
+      ansible.builtin.assert:
+        that: helldef_modsec_module.stat.exists
+        fail_msg: "{{ helldef_os.modsecurity_module_conf }} が無い (パッケージが nginx にモジュールを読み込ませていない)"
+        quiet: true
+
+    - name: nginx の設定を確かめる (モジュール)
+      ansible.builtin.command:
+        argv: [nginx, -t, -q]
+      changed_when: false
+  rescue:
+    # 今入れたパッケージのせいなら外す。nginx を次に起動し直したときに止まらないように
+    - name: 今入れたパッケージを外す
+      ansible.builtin.package:
+        name: "{{ helldef_modsec_new_packages }}"
+        state: absent
+      when: helldef_modsec_new_packages | length > 0
+
+    - name: 今入れたパッケージの控えを消す
+      ansible.builtin.file:
+        path: /var/lib/hell-defense/modsecurity-packages.json
+        state: absent
+      when: helldef_modsec_new_packages | length > 0
+
+    - name: 止まる
+      ansible.builtin.fail:
+        msg: >-
+          ModSecurity のモジュールを入れた nginx の設定が通らない
+          ({{ ansible_failed_result.stderr | default(ansible_failed_result.msg) | default('') }})。
+          nginx がディストリビューションのものか確かめる。
+          {{ '今入れたパッケージ (' ~ helldef_modsec_new_packages | join(', ') ~ ') は外した' if helldef_modsec_new_packages | length > 0 else '' }}
+
+- name: nginx が動いているか
+  ansible.builtin.command:
+    argv: [systemctl, is-active, nginx.service]
+  register: helldef_modsec_nginx_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# --- 安全装置 ---------------------------------------------------------------------------
+- name: 安全装置
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: arm
+  when: not ansible_check_mode
+  vars:
+    guard_name: modsecurity
+    guard_prepare: |
+      rm -rf /var/lib/hell-defense/rollback/modsecurity
+      mkdir -m 0700 /var/lib/hell-defense/rollback/modsecurity
+      {% for f in helldef_modsec_files %}
+      if [ -e '{{ f.dest }}' ]; then cp -a '{{ f.dest }}' '/var/lib/hell-defense/rollback/modsecurity/{{ f.name }}'; fi
+      {% endfor %}
+    guard_script: |
+      R=/var/lib/hell-defense/rollback/modsecurity
+      {% for f in helldef_modsec_files %}
+      rm -rf '{{ f.dest }}'
+      if [ -e "$R/{{ f.name }}" ]; then cp -a "$R/{{ f.name }}" '{{ f.dest }}'; fi
+      {% endfor %}
+      # nginx と nft は SELinux で別の型になり、このログ (var_lib_t) に書けないので、出力をパイプで受ける
+      run() { out=$("$@" 2>&1); rc=$?; printf '%s\n' "$out"; return $rc; }
+      # 止まっている nginx は確かめない (止まっているときの nginx -t は /run/nginx.pid を作り、SELinux に止められる)
+      if systemctl is-active -q nginx.service; then
+        if run nginx -t; then systemctl reload nginx.service; else echo "nginx -t が通らないので、nginx を読み直さない"; fi
+      fi
+
+# --- 入れる -----------------------------------------------------------------------------
+- name: 入れる
+  block:
+    - name: 設定と監査ログのフォルダ
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /etc/hell-defense/modsecurity, mode: "0755"}
+        - {path: "{{ helldef_modsec_crs_dir }}", mode: "0755"}
+        # 監査ログには要求の中身 (秘密も、攻撃者の文も) が入るので、root だけ
+        - {path: /var/log/modsecurity, mode: "0700"}
+
+    # nginx (httpd_t) は var_log_t に書けないので、監査ログのフォルダに nginx のログの型を付ける
+    - name: 監査ログのフォルダの SELinux の型
+      when: helldef_modsec_selinux and not ansible_check_mode
+      block:
+        - name: 今の SELinux の型の規則
+          ansible.builtin.command:
+            argv: [semanage, fcontext, --list, --locallist]
+          register: helldef_modsec_fcontext
+          changed_when: false
+
+        - name: SELinux の型の規則を足す
+          ansible.builtin.command:
+            argv: [semanage, fcontext, --add, --type, "{{ helldef_os.modsecurity_log_selinux_type }}", "/var/log/modsecurity(/.*)?"]
+          when: "'/var/log/modsecurity(/.*)?' not in helldef_modsec_fcontext.stdout"
+
+        - name: SELinux の型を付ける
+          ansible.builtin.command:
+            argv: [restorecon, -R, -v, /var/log/modsecurity]
+          register: helldef_modsec_restorecon
+          changed_when: helldef_modsec_restorecon.stdout | length > 0
+
+    # ModSecurity は SecAuditLogFileMode を守らずに 0644 で作ることがあるので、先に root だけのファイルを作る
+    - name: 監査ログのファイル
+      ansible.builtin.copy:
+        content: ""
+        dest: /var/log/modsecurity/audit.json
+        force: false
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: 監査ログのファイルは root だけ
+      ansible.builtin.file:
+        path: /var/log/modsecurity/audit.json
+        owner: root
+        group: root
+        mode: "0600"
+      when: not ansible_check_mode
+
+    - name: CRS のアーカイブを送る
+      ansible.builtin.copy:
+        src: "{{ helldef_modsecurity_crs_archive }}"
+        dest: "/var/lib/hell-defense/coreruleset-{{ helldef_modsecurity_crs_version }}-minimal.tar.gz"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: 送ったアーカイブ
+      ansible.builtin.stat:
+        path: "/var/lib/hell-defense/coreruleset-{{ helldef_modsecurity_crs_version }}-minimal.tar.gz"
+        checksum_algorithm: sha256
+      register: helldef_modsec_sent
+      when: not ansible_check_mode
+
+    - name: 送ったアーカイブの SHA-256 を確かめる
+      ansible.builtin.assert:
+        that: helldef_modsec_sent.stat.checksum == helldef_modsecurity_crs_sha256
+        fail_msg: サーバーに送った CRS のアーカイブの SHA-256 が違う
+        quiet: true
+      when: not ansible_check_mode
+
+    # 版ごとのフォルダに展開する。中身は変えない (除外は before.conf に書く)
+    - name: CRS を展開する
+      ansible.builtin.unarchive:
+        src: "/var/lib/hell-defense/coreruleset-{{ helldef_modsecurity_crs_version }}-minimal.tar.gz"
+        dest: "{{ helldef_modsec_crs_dir }}"
+        remote_src: true
+        extra_opts: [--strip-components=1, --no-same-owner, --no-same-permissions]
+        creates: "{{ helldef_modsec_crs_dir }}/rules/REQUEST-949-BLOCKING-EVALUATION.conf"
+      when: not ansible_check_mode
+
+    - name: CRS のルールのファイル
+      when: not ansible_check_mode
+      ansible.builtin.find:
+        paths: "{{ helldef_modsec_crs_dir }}/rules"
+        patterns: ["REQUEST-*.conf", "RESPONSE-*.conf"]
+      register: helldef_modsec_rules
+
+    - name: 読み込む CRS のルール
+      ansible.builtin.set_fact:
+        helldef_modsecurity_crs_request: >-
+          {{ helldef_modsec_rules.files | default([]) | map(attribute='path') | select('search', '/REQUEST-[0-9]+-[A-Z0-9-]+\.conf$') | sort | list }}
+        helldef_modsecurity_crs_response: >-
+          {{ (helldef_modsec_rules.files | default([]) | map(attribute='path') | select('search', '/RESPONSE-[0-9]+-[A-Z0-9-]+\.conf$') | sort | list)
+             if helldef_modsecurity_response_rules | bool else [] }}
+
+    - name: CRS の初めと判定のルールがあるか
+      ansible.builtin.assert:
+        that:
+          - helldef_modsecurity_crs_request | select('search', '/REQUEST-901-') | list | length == 1
+          - helldef_modsecurity_crs_request | select('search', '/REQUEST-949-') | list | length == 1
+        fail_msg: "{{ helldef_modsec_crs_dir }}/rules に REQUEST-901 と REQUEST-949 が無い (アーカイブの形が違う)"
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: ModSecurity の設定
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/hell-defense/modsecurity/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: [main.conf, crs-setup.conf, before.conf, limits.conf, emergency.conf, critical.conf]
+      register: helldef_modsec_conf
+
+    - name: 監査ログを順に入れ替える
+      ansible.builtin.template:
+        src: logrotate.j2
+        dest: /etc/logrotate.d/hell-defense-modsecurity
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: nginx で ModSecurity を有効にする
+      ansible.builtin.template:
+        src: hell-defense-modsecurity.conf.j2
+        dest: "{{ helldef_os.nginx_conf_d }}/hell-defense-modsecurity.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      register: helldef_modsec_nginx_conf
+
+    - name: nginx の設定を確かめる
+      ansible.builtin.command:
+        argv: [nginx, -t, -q]
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: nginx を読み直す
+      ansible.builtin.command:
+        argv: [systemctl, reload, nginx.service]
+      when: >-
+        not ansible_check_mode and helldef_modsec_nginx_active.stdout == 'active' and
+        (helldef_modsec_conf is changed or helldef_modsec_nginx_conf is changed)
+
+    - name: 前の版の CRS
+      when: not ansible_check_mode
+      ansible.builtin.find:
+        paths: /etc/hell-defense/modsecurity
+        patterns: ["crs-*"]
+        file_type: directory
+      register: helldef_modsec_old_crs
+
+    - name: 前の版の CRS を消す
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ helldef_modsec_old_crs.files | default([]) | map(attribute='path') | reject('eq', helldef_modsec_crs_dir) | list }}"
+  rescue:
+    - name: 入れられなかったので、すぐに元に戻す
+      ansible.builtin.command:
+        argv: [systemctl, start, --wait, hell-defense-rollback-modsecurity.service]
+      register: helldef_modsec_rolled_back
+      ignore_errors: true
+      when: not ansible_check_mode
+
+    - name: 戻せたので、タイマーを止める
+      ansible.builtin.command:
+        argv: [systemctl, stop, hell-defense-rollback-modsecurity.timer]
+      changed_when: false
+      ignore_errors: true
+      when: not ansible_check_mode and helldef_modsec_rolled_back is succeeded
+
+    - name: 止まる
+      ansible.builtin.fail:
+        msg: >-
+          ModSecurity を入れられなかったので、元に戻した ({{ ansible_failed_task.name | default('') }}:
+          {{ ansible_failed_result.stderr | default(ansible_failed_result.msg) | default('') }})。
+          記録は /var/lib/hell-defense/rollback/modsecurity.log
+
+# 前の版の CRS のアーカイブ
+- name: 送ったアーカイブ
+  ansible.builtin.find:
+    paths: /var/lib/hell-defense
+    patterns: ["coreruleset-*-minimal.tar.gz"]
+  register: helldef_modsec_archives
+
+- name: 前の版のアーカイブを消す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ helldef_modsec_archives.files | map(attribute='path')
+       | reject('search', '/coreruleset-' ~ (helldef_modsecurity_crs_version | regex_escape) ~ '-minimal') | list }}
+
+# --- 確かめる ---------------------------------------------------------------------------
+# nginx -t のほかに、helldef_modsecurity_check_urls を取りに行き、止める応答が返れば失敗
+- name: 確かめる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: confirm
+  when: not ansible_check_mode
+  vars:
+    guard_name: modsecurity
+    guard_check: "{{ ['/bin/sh', '-c', helldef_modsec_check_script, 'check'] + helldef_modsecurity_check_urls }}"

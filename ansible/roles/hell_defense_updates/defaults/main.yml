@@ -1,0 +1,23 @@
+# パッケージの自動更新を、決めた時刻に動かす。present: 入れる。absent: 外して、入れる前の動きに戻す。
+# 空 (既定) なら何もしない。サーバーごとに host_vars で書く。
+# Ubuntu は unattended-upgrades (apt-daily-upgrade.timer)、RHEL 系は dnf-automatic (dnf-automatic.timer) を使う
+helldef_updates: ""
+
+# 更新する時刻 ("HH:MM" のリスト。サーバーの時計の地域で読む)。present なら 1 つは書く。
+# 監査の収集 (hellaudit_on_calendar、既定 05:00) より前に 1 回あると、その日の報告に結果が出る。
+# 例: ["04:30", "12:00"]
+helldef_updates_times: []
+
+# 入れる更新。security: セキュリティの更新だけ (Ubuntu はリリース本体と ESM も)。
+# all: ふつうの更新も (Ubuntu は -updates、RHEL 系は有効なリポジトリの全部)
+helldef_updates_scope: security
+
+# Ubuntu だけ: ほかの配布元も対象にするときの、unattended-upgrades の Origins-Pattern。
+# 値は apt-cache policy の release の行の o= (origin)、n= (codename) など。
+# 例: ["origin=Tailscale,codename=${distro_codename}"]
+helldef_updates_origins: []
+
+# 再起動が要る更新のあと、自動で再起動する時刻 ("HH:MM")。空 (既定) なら、自動で再起動しない。
+# だれかがログインしていても再起動する。更新と重ならないように、どの更新の時刻からも 30 分以上あとにする。
+# 長く動く処理 (毎日のバックアップや変換など) の時刻も避ける。例: "12:30"
+helldef_updates_reboot_time: ""

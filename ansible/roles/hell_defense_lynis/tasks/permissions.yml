@@ -1,0 +1,59 @@
+- name: 今の権限
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: true
+  loop: "{{ helldef_os.private_files }}"
+  register: helldef_lynis_modes
+
+- name: 入れる前の権限の控え
+  ansible.builtin.slurp:
+    src: /var/lib/hell-defense/lynis-modes.json
+  register: helldef_lynis_modes_saved
+  failed_when: false
+
+- name: 入れる前の権限と、緩いもの
+  ansible.builtin.set_fact:
+    helldef_lynis_modes_original: "{{ helldef_lynis_modes_saved.content | default('e30=') | b64decode | from_json }}"
+    helldef_lynis_modes_loose: >-
+      {{ helldef_lynis_modes.results | selectattr('stat.exists') | rejectattr('stat.mode', 'match', '^.*00$')
+         | items2dict(key_name='item', value_name='stat') }}
+
+- name: root だけが読めるようにする
+  when: helldef_lynis_on | bool and helldef_lynis_permissions | bool and helldef_lynis_modes_loose | length > 0
+  block:
+    # 前に控えたものを優先する (2 回目からは、もう変えた値になっている)
+    - name: 入れる前の権限を控える
+      ansible.builtin.copy:
+        content: >-
+          {{ dict(helldef_lynis_modes_loose.keys() | zip(helldef_lynis_modes_loose.values() | map(attribute='mode')))
+             | combine(helldef_lynis_modes_original) | to_nice_json }}
+        dest: /var/lib/hell-defense/lynis-modes.json
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: 権限を絞る
+      ansible.builtin.file:
+        path: "{{ item }}"
+        mode: go-rwx
+      loop: "{{ helldef_lynis_modes_loose.keys() | list }}"
+
+- name: 権限を元に戻す
+  when: not (helldef_lynis_on | bool and helldef_lynis_permissions | bool)
+  block:
+    # 入れたあとで人が変えていれば、そのままにする
+    - name: 権限を戻す
+      ansible.builtin.file:
+        path: "{{ item.item }}"
+        mode: "{{ helldef_lynis_modes_original[item.item] }}"
+      loop: "{{ helldef_lynis_modes.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: >-
+        item.stat.exists and item.item in helldef_lynis_modes_original and
+        item.stat.mode == helldef_lynis_modes_original[item.item][:-2] + '00'
+
+    - name: 権限の控えを消す
+      ansible.builtin.file:
+        path: /var/lib/hell-defense/lynis-modes.json
+        state: absent

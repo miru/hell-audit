@@ -1,0 +1,125 @@
+name: CI
+
+# Actions の時間を節約するため、手動でだけ動かす (docs/ai/DECISIONS.md の D27)。
+# ふだんの確かめは、手元の tools/self-audit.sh で行う
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: 動かすジョブ
+        type: choice
+        default: self-audit
+        options:
+          - self-audit
+          - macos
+          - msrv
+          - systemd
+          - role-rhel
+          - delivery
+          - distributions
+          - all
+
+permissions:
+  contents: read
+
+jobs:
+  self-audit:
+    if: inputs.job == 'all' || inputs.job == 'self-audit'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo install cargo-deny --version 0.22.3 --locked
+      - run: tools/self-audit.sh
+
+  # 監査サーバーとして使う macOS
+  macos:
+    if: inputs.job == 'all' || inputs.job == 'macos'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --workspace --locked
+
+  # Cargo.toml の rust-version でビルドできるか
+  msrv:
+    if: inputs.job == 'all' || inputs.job == 'msrv'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.88 --profile minimal
+      - run: cargo +1.88 check --workspace --locked
+
+  # systemd が動く所で、全部のモジュールを本物のツールに対して動かす
+  systemd:
+    if: inputs.job == 'all' || inputs.job == 'systemd'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo build --locked
+      - run: sudo apt-get update && sudo apt-get install -y lynis openssh-server ufw nftables nginx libnginx-mod-http-modsecurity auditd ansible-core
+      - run: sudo HELL_AUDIT_DISPOSABLE=1 tools/test-on-host.sh target/debug
+
+  # systemd を動かした RHEL 系で、role と、systemd が要るモジュールを動かす
+  role-rhel:
+    if: inputs.job == 'all' || inputs.job == 'role-rhel'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - run: tools/test-role-in-container.sh rockylinux/rockylinux:9 target/x86_64-unknown-linux-musl/release
+
+  # 2 台の role から、本物の hell-mon の受け口に報告を送る
+  delivery:
+    if: inputs.job == 'all' || inputs.job == 'delivery'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ github.repository_owner }}/hell-mon
+          ref: db0dde9c2387ac7d71eefcb597422543bf1145cf # claude/receive
+          path: hell-mon
+      - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y ansible-core
+      - run: HELL_AUDIT_DISPOSABLE=1 tools/test-delivery.sh target/x86_64-unknown-linux-musl/release hell-mon
+
+  # 実際のディストリビューションで agent を動かす
+  distributions:
+    if: inputs.job == 'all' || inputs.job == 'distributions'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:24.04
+          - ubuntu:26.04
+          - rockylinux/rockylinux:9
+          - rockylinux/rockylinux:10
+          - almalinux:9
+          - almalinux:10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - run: tools/test-in-container.sh "$IMAGE" target/x86_64-unknown-linux-musl/release
+        env:
+          IMAGE: ${{ matrix.image }}

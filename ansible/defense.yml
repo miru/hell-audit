@@ -1,0 +1,33 @@
+# 防御 (P6) の role を、host_vars で明示したサーバーにだけ入れる。書いていない防御には何もしない。
+# 変更のたびに安全装置を仕掛け、入れたあとで SSH で入り直せなければ、サーバーが自分で
+# helldef_guard_minutes 分 (既定 10 分) 後に元に戻す。バックアップ (helldef_backup) と自動更新
+# (helldef_updates) は SSH の接続を変えないので、安全装置を使わない。保管先とパスワードは Ansible Vault などで渡す
+#
+#     cd ansible
+#     ansible-playbook -i <inventory> defense.yml --limit web1 --check --diff   # 何が変わるかを見るだけ
+#     ansible-playbook -i <inventory> defense.yml --limit web1
+#
+# どの防御も、空 (既定) なら何もしない。present で入れ、absent で外す。
+#   helldef_sysctl、helldef_auditd、helldef_firewall、helldef_scanblock、helldef_geoblock、
+#   helldef_portscan、helldef_webscan、helldef_manual、helldef_modsecurity、helldef_backup、helldef_updates、helldef_lynis
+# webscan と modsecurity は nginx が入っているサーバーだけ。modsecurity は OWASP CRS のアーカイブを
+# コントローラに置く (helldef_modsecurity_crs_archive、既定は ansible/files/)。
+# 項目は roles/hell_defense_*/defaults/main.yml。RHEL 系で ModSecurity と restic を入れるときは、
+# EPEL を有効にする (helldef_epel、roles/hell_defense_base/defaults/main.yml)
+- name: 防御を入れる
+  hosts: audited
+  become: true
+  roles:
+    - hell_defense_base
+    - hell_defense_sysctl
+    - hell_defense_auditd
+    - hell_defense_firewall
+    - hell_defense_scanblock
+    - hell_defense_geoblock
+    - hell_defense_portscan
+    - hell_defense_webscan
+    - hell_defense_manual
+    - hell_defense_modsecurity
+    - hell_defense_backup
+    - hell_defense_updates
+    - hell_defense_lynis

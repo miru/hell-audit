@@ -1,0 +1,71 @@
+# 配る実行ファイルを、このリポジトリから、サーバーの CPU に合わせて作る。動くのはコントローラーだけ。
+# 静的にリンクするので、ディストリビューションと版の違いは関係しない (Ubuntu でも RHEL 系でも同じものが動く)。
+# --check でも作る (サーバーには触らない。作らないと、配るものが変わるかが分からない)
+- name: 作れる CPU か
+  ansible.builtin.assert:
+    that: hellaudit_target | length > 0
+    fail_msg: >-
+      {{ ansible_facts.architecture }} の実行ファイルは作れない (作れるのは {{ hellaudit_targets.keys() | join('、') }})。
+      自分でビルドしたものを hellaudit_agent_src と hellaudit_agent_sha256 に書くこと
+    quiet: true
+
+- name: このサーバーの分を作る、と印を付ける
+  ansible.builtin.set_fact:
+    hellaudit_build_for: "{{ hellaudit_target }}"
+
+- name: 作る
+  delegate_to: localhost
+  become: false
+  run_once: true
+  check_mode: false
+  vars:
+    hellaudit_wanted: >-
+      {{ ansible_play_hosts | map('extract', hostvars) | selectattr('hellaudit_build_for', 'defined')
+         | map(attribute='hellaudit_build_for') | unique | sort }}
+  environment:
+    # rustup の既定の場所。ログインシェルでないと PATH に入っていないことがある
+    PATH: "{{ lookup('env', 'PATH') }}:{{ lookup('env', 'HOME') }}/.cargo/bin"
+    # Rust に付いてくるリンカを使う。CPU や OS の違うコントローラー (macOS など) でも、ほかの道具が要らない
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+  block:
+    - name: ビルドの道具があるか
+      ansible.builtin.command:
+        argv: [rustup, --version]
+      register: hellaudit_rustup
+      changed_when: false
+      failed_when: false
+
+    - name: ビルドの道具が無ければ止まる
+      ansible.builtin.assert:
+        that: hellaudit_rustup.rc == 0
+        fail_msg: >-
+          Ansible を動かすマシンに rustup が無い。https://rustup.rs の手順で入れるか、
+          ビルド済みのものを hellaudit_agent_src と hellaudit_agent_sha256 に書くこと
+        quiet: true
+
+    - name: サーバーの CPU 用の標準ライブラリ
+      ansible.builtin.command:
+        argv: "{{ ['rustup', 'target', 'add'] + hellaudit_wanted }}"
+        chdir: "{{ hellaudit_repo }}"
+      register: hellaudit_std
+      changed_when: "'downloading' in hellaudit_std.stderr"
+
+    - name: agent をビルドする
+      ansible.builtin.command:
+        argv: >-
+          {{ ['cargo', 'build', '--release', '--locked', '--package', 'hell-audit-agent',
+              '--target-dir', hellaudit_repo ~ '/target']
+             + (['--target'] | product(hellaudit_wanted) | flatten) }}
+        chdir: "{{ hellaudit_repo }}"
+      register: hellaudit_build
+      changed_when: "'Compiling' in hellaudit_build.stderr"
+
+    # 監査サーバーの hell-audit も同じ版に揃えないと、知らないモジュールや版の違いの所見が出る
+    - name: このマシンの hell-audit をビルドする
+      ansible.builtin.command:
+        argv: [cargo, build, --release, --locked, --package, hell-audit, --target-dir, "{{ hellaudit_repo }}/target"]
+        chdir: "{{ hellaudit_repo }}"
+      register: hellaudit_build_cli_result
+      changed_when: "'Compiling' in hellaudit_build_cli_result.stderr"
+      when: hellaudit_build_cli | bool

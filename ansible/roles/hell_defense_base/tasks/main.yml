@@ -1,0 +1,75 @@
+# 防御の role の土台: OS ごとの値 (helldef_os) と、遮断しない相手の一覧 (/etc/hell-defense/allow.txt)。
+# 防御の role は、どれもこれを先に動かす (defense.yml)。
+- name: 対象の OS か
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family in ['Debian', 'RedHat']
+      - ansible_facts.service_mgr == 'systemd'
+      - helldef_guard_minutes | int >= 2
+    fail_msg: 防御の role は、systemd で動く Ubuntu と RHEL 系だけに対応する。helldef_guard_minutes は 2 以上
+    quiet: true
+
+- name: OS ごとの値
+  ansible.builtin.include_vars: "{{ ansible_facts.os_family }}.yml"
+
+# 書き間違いは黙って捨てずに止める。サーバー自身のアドレスはグローバルなものだけを入れる
+- name: 遮断しない相手を確かめて正規化する
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -I
+      - -c
+      - |
+        import ipaddress, json, sys
+        given, own = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+        out, bad = set(), []
+        for item in given:
+            try:
+                out.add(ipaddress.ip_network(str(item).strip(), strict=False))
+            except ValueError:
+                bad.append(str(item))
+        if bad:
+            sys.exit("IP アドレスか CIDR でない: " + ", ".join(bad))
+        for item in own:
+            try:
+                a = ipaddress.ip_address(str(item).split("%")[0])
+            except ValueError:
+                continue
+            if a.is_global:
+                out.add(ipaddress.ip_network(a))
+        print(json.dumps(sorted((str(n) for n in out), key=lambda s: (":" in s, s))))
+      - "{{ (helldef_allow + helldef_trusted_networks) | to_json }}"
+      - >-
+        {{ ((ansible_facts.all_ipv4_addresses | default([])) + (ansible_facts.all_ipv6_addresses | default([])))
+           | to_json if helldef_allow_self | bool else '[]' }}
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+  register: helldef_allow_check
+
+- name: 遮断しない相手の一覧 (ほかの role が使う)
+  ansible.builtin.set_fact:
+    helldef_allow_all: "{{ helldef_allow_check.stdout | from_json }}"
+
+- name: 防御の設定を置くフォルダ
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/hell-defense, mode: "0755"}
+    - {path: /var/lib/hell-defense, mode: "0700"}
+    - {path: /var/lib/hell-defense/rollback, mode: "0700"}
+
+- name: 遮断しない相手の一覧
+  ansible.builtin.template:
+    src: allow.txt.j2
+    dest: /etc/hell-defense/allow.txt
+    owner: root
+    group: root
+    mode: "0644"
+  # 変わったら、遮断の role が読み直す
+  register: helldef_allow_file

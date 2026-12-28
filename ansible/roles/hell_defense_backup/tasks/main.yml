@@ -1,0 +1,50 @@
+# 空 (既定) なら何もしない (meta: end_role は ansible-core 2.18 からなので、when で飛ばす)
+- name: 設定を確かめる
+  ansible.builtin.assert:
+    that:
+      - helldef_backup in ['present', 'absent']
+      - helldef_backup_hostname is match('^[A-Za-z0-9._-]+$')
+      - helldef_backup_paths | reject('match', '^/[^\n\r]*$') | list | length == 0
+      - helldef_backup_excludes | select('search', '[\n\r]') | list | length == 0
+      - helldef_backup_keep | dict2items | rejectattr('key', 'in', ['last', 'hourly', 'daily', 'weekly', 'monthly', 'yearly']) | list | length == 0
+      - helldef_backup_keep | dict2items | map(attribute='value') | map('string') | reject('match', '^[0-9]+$') | list | length == 0
+      - not (helldef_backup_prune | bool) or helldef_backup_keep | length > 0
+      - helldef_backup_prune_days | string is match('^[1-9][0-9]*$')
+      - helldef_backup_check_days | string is match('^[0-9]+$')
+      - helldef_backup_check_read_data_subset | string is match('^([0-9]+(\.[0-9]+)?%|[0-9]+/[0-9]+|[0-9]+[KMGT]?)?$')
+      - helldef_backup_schedule is match('^[A-Za-z0-9 *:,./~-]+$')
+      - helldef_backup_random_delay | string is match('^[0-9a-z ]+$')
+      - helldef_backup_timeout | string is match('^[0-9a-z ]+$')
+    fail_msg: >-
+      helldef_backup は present か absent。ホストの名前は英数字と . _ -、対象は / で始まるパス (改行なし)。
+      helldef_backup_keep のキーは last、hourly、daily、weekly、monthly、yearly で、値は整数。
+      helldef_backup_prune が true なら helldef_backup_keep を書く
+    quiet: true
+  when: helldef_backup | length > 0
+  vars:
+    helldef_backup_paths: "{{ helldef_backup_include + helldef_backup_include_extra }}"
+    helldef_backup_excludes: "{{ helldef_backup_exclude + helldef_backup_exclude_extra }}"
+
+# 秘密の値は fail_msg に入れない
+- name: 保管先とパスワードがあるか
+  ansible.builtin.assert:
+    that:
+      - helldef_backup_repository | length > 0
+      - helldef_backup_repository is not search('[\n\r]')
+      - helldef_backup_password | length > 0
+      - helldef_backup_password is not search('[\n\r]')
+      - helldef_backup_env | dict2items | rejectattr('key', 'match', '^[A-Z_][A-Z0-9_]*$') | list | length == 0
+      - helldef_backup_env | dict2items | map(attribute='value') | map('string') | select('search', '[\n\r]') | list | length == 0
+      - helldef_backup_env | dict2items | map(attribute='key') | select('in', ['RESTIC_REPOSITORY', 'RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE', 'RESTIC_PASSWORD_COMMAND', 'RESTIC_CACHE_DIR']) | list | length == 0
+      # サービスの /tmp と /var/tmp はサービスだけのもの (PrivateTmp) なので、そこには置けない
+      - helldef_backup_repository is not match('^(local:)?/+(var/+)?tmp(/|$)')
+    fail_msg: >-
+      helldef_backup_repository と helldef_backup_password を書く (Vault などで。改行なし)。
+      helldef_backup_env のキーは英大文字と数字と _ で、RESTIC_REPOSITORY、RESTIC_PASSWORD*、RESTIC_CACHE_DIR は
+      role が書くので入れない。このサーバーの中の保管先は /tmp と /var/tmp の下に置けない
+    quiet: true
+  when: helldef_backup == 'present'
+
+- name: 入れるか外すか
+  ansible.builtin.include_tasks: "{{ helldef_backup }}.yml"
+  when: helldef_backup | length > 0

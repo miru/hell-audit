@@ -1,0 +1,5 @@
+# hell_defense_updates の role が置いたもの。手で変えても、次の実行で元に戻る。
+# 一覧の更新は別のタイマー (apt-daily.timer) がばらばらの時刻に動かすので、更新の直前に取り直す。
+# 先頭の "-" で、一覧を取れなくても、手元の一覧で更新を続ける
+[Service]
+ExecStartPre=-/usr/lib/apt/apt.systemd.daily update

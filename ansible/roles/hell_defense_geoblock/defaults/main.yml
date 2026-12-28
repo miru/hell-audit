@@ -1,0 +1,23 @@
+# 決めた国に割り当てられたアドレスを、すべての通信 (入る、出る、通り抜け) で遮断する
+# (nftables の inet hell_geoblock、filter - 9)。範囲は RIR の公開の統計から、毎週作り直す。
+# present: 入れる。absent: 外す。空 (既定) なら何もしない
+helldef_geoblock: ""
+
+# 遮断する国 (ISO 3166-1 の 2 文字)。既定は無い。サーバーごとに必ず書く。
+# 出る向きも止まるので、その国のサーバー (パッケージのミラー、CDN など) にもつながらなくなる
+helldef_geoblock_countries: []
+
+# 統計の取り先。5 つの RIR の delegated-*-extended-latest。サーバーがここへ https で取りに行く
+helldef_geoblock_sources:
+  - https://ftp.afrinic.net/pub/stats/afrinic/delegated-afrinic-extended-latest
+  - https://ftp.apnic.net/stats/apnic/delegated-apnic-extended-latest
+  - https://ftp.arin.net/pub/stats/arin/delegated-arin-extended-latest
+  - https://ftp.lacnic.net/pub/stats/lacnic/delegated-lacnic-extended-latest
+  - https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest
+
+# 作り直した一覧が、前の一覧よりこの割合を超えて減ったら、取り違えとみて前の一覧のまま止まる
+# (国を変えたときは、role が前の一覧を捨てるので止まらない)
+helldef_geoblock_max_shrink: 0.2
+
+# 作り直す時刻 (systemd の OnCalendar)
+helldef_geoblock_schedule: "Sun *-*-* 04:17:00"

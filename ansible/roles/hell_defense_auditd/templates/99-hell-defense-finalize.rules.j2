@@ -1,0 +1,7 @@
+## hell-defense: 最後に読む規則。Ansible (hell_defense_auditd) が置く
+{% if helldef_auditd_immutable | bool %}
+## 規則を固定する。再起動するまで、規則を変えることも消すこともできない
+-e 2
+{% else %}
+## 規則を固定しない (helldef_auditd_immutable: false)
+{% endif %}

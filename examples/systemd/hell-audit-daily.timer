@@ -1,0 +1,15 @@
+# 毎日の流れのタイマーのサンプル。~/.config/systemd/user/ に置き、次で動かす
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now hell-audit-daily.timer
+# ログアウトしている間も動かすには loginctl enable-linger が要る
+[Unit]
+Description=hell-audit: 毎日の監査、レポート、通知
+
+[Timer]
+# サーバーの報告が届いた後の時刻にする (agent の既定は 5 時から 5 時半に集め始める)
+OnCalendar=*-*-* 06:30
+# 止まっていて逃した分は、起動したあとに動かす
+Persistent=true
+
+[Install]
+WantedBy=timers.target

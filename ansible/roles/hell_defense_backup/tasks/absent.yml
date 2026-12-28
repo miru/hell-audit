@@ -1,0 +1,36 @@
+# タイマー、サービス、スクリプト、設定 (パスワードを含む)、キャッシュ、結果を外す。
+# 保管先 (リポジトリ) のデータは消さない。restic のパッケージも消さない (ほかでも使うかもしれないため)
+- name: unit があるか
+  ansible.builtin.stat:
+    path: /etc/systemd/system/hell-defense-backup.timer
+  register: helldef_backup_timer_file
+
+# 取っている途中のバックアップも止める (途中のものは、スナップショットにならないだけ)
+- name: タイマーとサービスを止める
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+    enabled: "{{ omit if item.endswith('.service') else false }}"
+  loop:
+    - hell-defense-backup.timer
+    - hell-defense-backup.service
+  when: helldef_backup_timer_file.stat.exists and not ansible_check_mode
+
+- name: ファイルを外す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/hell-defense-backup.timer
+    - /etc/systemd/system/hell-defense-backup.service
+    - /usr/local/sbin/hell-defense-backup
+    - /etc/hell-defense/backup
+    - /var/cache/hell-defense-backup
+    - /var/lib/hell-defense/backup
+    - /var/backups/hell-defense-packages
+  register: helldef_backup_removed
+
+- name: systemd に読み直させる
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: helldef_backup_removed is changed and not ansible_check_mode

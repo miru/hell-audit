@@ -1,0 +1,19 @@
+# 空 (既定) なら何もしない (meta: end_role は ansible-core 2.18 からなので、when で飛ばす)
+- name: 設定を確かめる
+  ansible.builtin.assert:
+    that:
+      - helldef_sysctl in ['present', 'absent']
+      - helldef_sysctl_all | dict2items | rejectattr('key', 'match', '^[a-z0-9_]+(\.[a-z0-9_*-]+)+$') | list | length == 0
+      - helldef_sysctl_all | dict2items | map(attribute='value') | map('string') | reject('match', '^-?[0-9]+$') | list | length == 0
+      - helldef_sysctl_lynis_skip | reject('match', '^[a-z0-9_.]+$') | list | length == 0
+    fail_msg: >-
+      helldef_sysctl は present か absent。helldef_sysctl_values と helldef_sysctl_extra のキーは
+      net.ipv4.ip_forward のような名前、値は整数
+    quiet: true
+  when: helldef_sysctl | length > 0
+  vars:
+    helldef_sysctl_all: "{{ helldef_sysctl_values | combine(helldef_sysctl_extra) }}"
+
+- name: 入れるか外すか
+  ansible.builtin.include_tasks: "{{ helldef_sysctl }}.yml"
+  when: helldef_sysctl | length > 0

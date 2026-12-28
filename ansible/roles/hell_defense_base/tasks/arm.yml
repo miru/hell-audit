@@ -1,0 +1,63 @@
+# 安全装置を仕掛ける: helldef_guard_minutes 分後に、元に戻すスクリプトを systemd のタイマーで動かす。
+# 変更のあとに confirm.yml が SSH で入り直せたことを確かめて、タイマーを止める。入り直せなければ、
+# 接続が切れたままでも、サーバーが自分で元に戻す。
+#   guard_name:   部品の名前 (英小文字と -)
+#   guard_script:  元に戻す sh のスクリプト
+#   guard_prepare: (任意) 変える前の状態を /var/lib/hell-defense/rollback に控える sh のスクリプト。
+#                  前の安全装置が残っていないと確かめてから動かす (残っていれば、控えを上書きしない)
+# --check のときは呼ばない (include_tasks の when で)
+- name: "{{ guard_name }}: 前の安全装置が動いていないか"
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "hell-defense-rollback-{{ guard_name }}.timer"]
+  register: helldef_guard_active
+  failed_when: false
+  changed_when: false
+
+- name: "{{ guard_name }}: 前の安全装置が残っていれば止まる"
+  ansible.builtin.assert:
+    that: helldef_guard_active.stdout != 'active'
+    fail_msg: >-
+      前に入れたときの安全装置 (hell-defense-rollback-{{ guard_name }}.timer) がまだ動いている。
+      前の変更は確かめられていない。待って元に戻させるか、確かめてから
+      sudo systemctl stop hell-defense-rollback-{{ guard_name }}.timer で止めてから、もう一度動かす
+    quiet: true
+
+- name: "{{ guard_name }}: 変える前の状態を控える"
+  ansible.builtin.shell: "set -e\n{{ guard_prepare }}"
+  changed_when: false
+  when: guard_prepare | default('', true) | trim | length > 0
+
+- name: "{{ guard_name }}: 元に戻すスクリプト"
+  ansible.builtin.copy:
+    content: |
+      #!/bin/sh
+      # hell-defense: {{ guard_name }} を、Ansible が変える前に戻す。安全装置のタイマーが動かす。
+      # 続けられるところは続ける (1 つの失敗で、ほかを戻さずに終わらない)。
+      # 記録はパイプで受けて書く (SELinux で制限された nginx や nft は、/var/lib のファイルに書けない)
+      {
+      echo "== $(date --iso-8601=seconds) {{ guard_name }} を元に戻す"
+      {{ guard_script }}
+      echo "== 終わり"
+      } 2>&1 | cat >>/var/lib/hell-defense/rollback/{{ guard_name }}.log
+    dest: "/var/lib/hell-defense/rollback/{{ guard_name }}.sh"
+    owner: root
+    group: root
+    mode: "0700"
+  changed_when: false
+
+- name: "{{ guard_name }}: 前の失敗の記録を消す"
+  ansible.builtin.command:
+    argv: [systemctl, reset-failed, "hell-defense-rollback-{{ guard_name }}.service"]
+  failed_when: false
+  changed_when: false
+
+- name: "{{ guard_name }}: {{ helldef_guard_minutes }} 分後に元に戻すタイマー"
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - "--unit=hell-defense-rollback-{{ guard_name }}"
+      - "--description=hell-defense: {{ guard_name }} を元に戻す (安全装置)"
+      - "--on-active={{ helldef_guard_minutes }}min"
+      - /bin/sh
+      - "/var/lib/hell-defense/rollback/{{ guard_name }}.sh"
+  changed_when: false

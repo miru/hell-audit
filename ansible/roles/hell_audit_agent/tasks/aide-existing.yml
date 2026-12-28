@@ -1,0 +1,55 @@
+# 別の道具が使っている AIDE の基準を、読むだけで見る。基準、記録、その道具の設定には書かない
+- name: 今の基準を調べる
+  ansible.builtin.stat:
+    path: "/var/lib/hell-audit/aide/{{ item }}"
+  loop: [aide.db.gz, accepted.log]
+  register: hellaudit_aide_own
+
+# リンクで置き換えると、hell-audit が持っている基準と記録が消える
+- name: hell-audit が持っている基準が無いか
+  ansible.builtin.assert:
+    that: hellaudit_aide_own.results | selectattr('stat.exists') | rejectattr('stat.islnk') | length == 0
+    fail_msg: >-
+      hell-audit が作った AIDE の基準がある。消してよければ、hellaudit_aide も hellaudit_aide_existing も書かずに 1 回動かしてから、やり直す
+    quiet: true
+
+- name: AIDE の設定と、基準へのリンクを置くフォルダ
+  ansible.builtin.file:
+    path: /var/lib/hell-audit/aide
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  # 初めての --check では、まだ上のフォルダが無い
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# 持ち主と権限は書かない (書くと、リンク先の基準のほうが変わる)。
+# 無くてもリンクは作る (agent が aide を失敗にする)。ここで止めると、agent の残りが入らない
+- name: 基準と、作り直した記録へのリンク
+  ansible.builtin.file:
+    src: "{{ item.src }}"
+    dest: "/var/lib/hell-audit/aide/{{ item.dest }}"
+    state: link
+    force: true
+    follow: false
+  loop:
+    - {src: "{{ hellaudit_aide_existing.database }}", dest: aide.db.gz}
+    - {src: "{{ hellaudit_aide_existing.accepted }}", dest: accepted.log}
+  ignore_errors: "{{ ansible_check_mode }}"
+  notify: 1 回集める
+
+- name: AIDE の設定
+  ansible.builtin.template:
+    src: aide-json.conf.j2
+    dest: /etc/hell-audit/aide-json.conf
+    owner: root
+    group: root
+    mode: "0600"
+  ignore_errors: "{{ ansible_check_mode }}"
+  notify: 1 回集める
+
+- name: AIDE の設定を確かめる
+  ansible.builtin.command:
+    argv: [aide, --config, /etc/hell-audit/aide-json.conf, --config-check]
+  changed_when: false
+  when: not ansible_check_mode

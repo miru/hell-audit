@@ -1,0 +1,128 @@
+- name: nftables を入れる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: packages
+  vars:
+    helldef_want: [nftables]
+
+# sshd の設定は変えない。利用者を絞っているサーバーでは、人が足してから動かす
+- name: sshd の今の設定
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -T, -C, "user=hell-block,host=localhost,addr={{ (helldef_manual_from[0] | string).split('/')[0] }}"]
+  register: helldef_manual_sshd
+  changed_when: false
+  check_mode: false
+
+- name: この鍵で入れる設定か
+  ansible.builtin.assert:
+    that:
+      - helldef_manual_sshd.stdout is search('(?m)^pubkeyauthentication yes$')
+      - helldef_manual_sshd.stdout is search('(?m)^authorizedkeysfile (.* )?\.ssh/authorized_keys( .*)?$')
+      - helldef_manual_sshd.stdout is not search('(?m)^allow(users|groups) ') or
+        helldef_manual_sshd.stdout is search('(?m)^allow(users|groups) hell-block(@.*)?$')
+    fail_msg: >-
+      sshd が hell-block を入れない設定になっている。公開鍵の認証が有効で、鍵の場所が
+      .ssh/authorized_keys で、AllowUsers か AllowGroups を使っているなら hell-block を足してから、もう一度動かす
+    quiet: true
+
+- name: 安全装置
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: arm
+  when: not ansible_check_mode
+  vars:
+    guard_name: manual
+    # 止めると表が消え、手動の遮断が全部外れる
+    guard_script: |
+      systemctl disable --now hell-defense-manual.service hell-defense-manual.socket
+      nft list table inet hell_manual >/dev/null 2>&1 && nft delete table inet hell_manual
+
+- name: 命じる側が入る利用者のグループ
+  ansible.builtin.group:
+    name: hell-block
+    system: true
+
+# 強制コマンドはシェルから動くので、シェルは要る。パスワードでは入れない ("*")
+- name: 命じる側が入る利用者
+  ansible.builtin.user:
+    name: hell-block
+    group: hell-block
+    groups: []
+    append: false
+    system: true
+    create_home: false
+    home: /home/hell-block
+    shell: /bin/sh
+    password: "*"
+    comment: hell-defense manual blocks
+
+# 持ち主は root。入った利用者が、鍵の制限を書き換えられないように
+- name: 鍵を置くフォルダ
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: hell-block
+    mode: "0750"
+  loop: [/home/hell-block, /home/hell-block/.ssh]
+
+- name: スクリプト
+  ansible.builtin.copy:
+    src: hell-defense-manual
+    dest: /usr/local/sbin/hell-defense-manual
+    owner: root
+    group: root
+    mode: "0755"
+  register: helldef_manual_script
+
+- name: ユニット
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [hell-defense-manual.socket, hell-defense-manual.service]
+  register: helldef_manual_units
+
+- name: systemd に読ませる
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: helldef_manual_units is changed and not ansible_check_mode
+
+- name: 動かす
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [hell-defense-manual.socket, hell-defense-manual.service]
+  register: helldef_manual_started
+  when: not ansible_check_mode
+
+# 遮断は残してあるので、起動し直しても、残りの時間で入れ直す
+- name: 起動し直す
+  ansible.builtin.systemd_service:
+    name: hell-defense-manual.service
+    state: restarted
+  when: >-
+    not ansible_check_mode and helldef_manual_started is not changed and
+    (helldef_manual_script is changed or helldef_manual_units is changed or helldef_allow_file is changed)
+
+# 窓口が動いてから、入れるようにする
+- name: 鍵
+  ansible.builtin.template:
+    src: authorized_keys.j2
+    dest: /home/hell-block/.ssh/authorized_keys
+    owner: root
+    group: hell-block
+    mode: "0640"
+
+- name: 確かめる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: confirm
+  when: not ansible_check_mode
+  vars:
+    guard_name: manual
+    # 窓口が答えるか (答えるのは、表を入れ終えてから)
+    guard_check: [/usr/local/sbin/hell-defense-manual, list]

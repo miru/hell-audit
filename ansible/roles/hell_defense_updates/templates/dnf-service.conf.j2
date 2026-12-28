@@ -1,0 +1,5 @@
+# hell_defense_updates の role が置いたもの。手で変えても、次の実行で元に戻る。
+# パッケージの /etc/dnf/automatic.conf は変えずに、別の設定のファイルで動かす
+[Service]
+ExecStart=
+ExecStart=/usr/bin/dnf-automatic {{ helldef_os.updates.config }} --timer

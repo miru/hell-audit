@@ -1,0 +1,14 @@
+# hell-defense: 手動の遮断の窓口 (Ansible が置く。手で変えない)
+[Unit]
+Description=hell-defense: manual blocks (socket)
+
+[Socket]
+ListenStream=/run/hell-defense-manual.sock
+# つなげるのは root と、SSH の強制コマンドが動く利用者だけ
+SocketUser=root
+SocketGroup=hell-block
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

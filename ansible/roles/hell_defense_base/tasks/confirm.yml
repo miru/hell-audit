@@ -1,0 +1,30 @@
+# 変更を確かめて、arm.yml の安全装置を止める。
+#   guard_name:  arm.yml と同じ名前
+#   guard_check: (任意) サーバーで動かして確かめるコマンド (argv のリスト)。0 以外で失敗
+# 確かめられなければ、すぐに元に戻して止まる。接続が切れていれば、タイマーが後で元に戻す。
+# --check のときは呼ばない (include_tasks の when で)
+- name: "{{ guard_name }}: 変更を確かめる"
+  block:
+    # 新しい SSH の接続で入り直せるか (今の接続は、ファイアウォールを変えても切れないことがある)
+    - name: "{{ guard_name }}: 接続を作り直す"
+      ansible.builtin.meta: reset_connection
+
+    - name: "{{ guard_name }}: 入り直せるか"
+      ansible.builtin.wait_for_connection:
+        timeout: 60
+
+    - name: "{{ guard_name }}: 動いているか"
+      ansible.builtin.command:
+        argv: "{{ guard_check }}"
+      changed_when: false
+      when: guard_check | default([]) | length > 0
+
+    - name: "{{ guard_name }}: 安全装置を止める"
+      ansible.builtin.command:
+        argv: [systemctl, stop, "hell-defense-rollback-{{ guard_name }}.timer"]
+      changed_when: false
+  rescue:
+    - name: "{{ guard_name }}: 確かめられないので、元に戻して止まる"
+      ansible.builtin.include_tasks: abort.yml
+      vars:
+        guard_reason: "{{ guard_name }} を変えたあとで確かめられなかった"

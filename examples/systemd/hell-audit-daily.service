@@ -1,0 +1,8 @@
+# 毎日の流れを動かす unit のサンプル (Linux の監査サーバー)。~/.config/systemd/user/ に置く。
+# ExecStart のリポジトリのパスを、自分のものに書き換える
+[Unit]
+Description=hell-audit: 毎日の監査、レポート、通知
+
+[Service]
+Type=oneshot
+ExecStart=/path/to/hell-audit/tools/daily-audit.sh %h/.config/hell-audit/daily.sh

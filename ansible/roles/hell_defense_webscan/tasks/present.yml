@@ -1,0 +1,213 @@
+# 入れる順: 数えるサービスを先に、印を付ける nginx の設定を後に。逆だと、知らない印を数えずに捨てる。
+# サービスのファイルを替えたら、必ず起動し直す (読み直すと遮断が消えるので、reload は無い)
+- name: nginx と python3 があるか
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/usr/sbin/nginx, /usr/bin/python3]
+  register: helldef_webscan_needs
+
+# nginx は入れない (Web サーバーを黙って増やさない)
+- name: nginx と python3 が無ければ止まる
+  ansible.builtin.assert:
+    that: helldef_webscan_needs.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      webscan は nginx の要求に印を付けるので、nginx が要る。
+      無いもの: {{ helldef_webscan_needs.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}
+    quiet: true
+
+- name: nftables を入れる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: packages
+  vars:
+    helldef_want: [nftables]
+
+- name: systemd-journal のグループがあるか (サービスが journald を読む)
+  ansible.builtin.getent:
+    database: group
+    key: systemd-journal
+
+- name: nginx が動いているか
+  ansible.builtin.command:
+    argv: [systemctl, is-active, nginx.service]
+  register: helldef_webscan_nginx_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: 安全装置
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: arm
+  when: not ansible_check_mode
+  vars:
+    guard_name: webscan
+    # 前からあったファイルだけを控える。無かったものは、戻すときに消す
+    guard_prepare: |
+      rm -rf /var/lib/hell-defense/rollback/webscan
+      mkdir -m 0700 /var/lib/hell-defense/rollback/webscan
+      {% for f in helldef_webscan_files %}
+      if [ -e '{{ f.dest }}' ]; then cp -a '{{ f.dest }}' '/var/lib/hell-defense/rollback/webscan/{{ f.name }}'; fi
+      {% endfor %}
+    guard_script: |
+      R=/var/lib/hell-defense/rollback/webscan
+      # nginx の印を先に戻す (遮断のサービスが無くなる前に、印が出ないようにする)
+      {% for f in helldef_webscan_files if f.name == 'nginx.conf' %}
+      if [ -e "$R/{{ f.name }}" ]; then cp -a "$R/{{ f.name }}" '{{ f.dest }}'; else rm -f '{{ f.dest }}'; fi
+      {% endfor %}
+      # nginx と nft は SELinux で別の型になり、このログ (var_lib_t) に書けないので、出力をパイプで受ける
+      run() { out=$("$@" 2>&1); rc=$?; printf '%s\n' "$out"; return $rc; }
+      # 止まっている nginx は確かめない (止まっているときの nginx -t は /run/nginx.pid を作り、SELinux に止められる)
+      if systemctl is-active -q nginx.service; then
+        if run nginx -t; then systemctl reload nginx.service; else echo "nginx -t が通らないので、nginx を読み直さない"; fi
+      fi
+      if [ ! -e "$R/unit" ]; then
+        systemctl disable --now hell-defense-webscan-ban.service
+      fi
+      {% for f in helldef_webscan_files if f.name != 'nginx.conf' %}
+      if [ -e "$R/{{ f.name }}" ]; then cp -a "$R/{{ f.name }}" '{{ f.dest }}'; else rm -f '{{ f.dest }}'; fi
+      {% endfor %}
+      systemctl daemon-reload
+      if [ -e "$R/unit" ]; then
+        systemctl restart hell-defense-webscan-ban.service
+      else
+        run nft delete table inet hell_webscan || true
+      fi
+
+- name: 入れる
+  block:
+    - name: 遮断の設定
+      ansible.builtin.copy:
+        # 1 つの式で作る (vars に "{{ x | int }}" と書くと、ansible-core 2.14 では文字列になる)
+        content: >-
+          {{ {'source': 'webscan',
+              'window': helldef_webscan_window | int,
+              'ban_seconds': helldef_webscan_ban_seconds | int,
+              'repeat_ban_days': helldef_webscan_repeat_ban_days | map('int') | list,
+              'repeat_forget_days': helldef_webscan_repeat_forget_days | int,
+              'net_sources': helldef_webscan_net_sources | int,
+              'limits': dict(helldef_webscan_limits.keys() | zip(helldef_webscan_limits.values() | map('int'))),
+              'slow_window': helldef_webscan_slow_window | int,
+              'slow_limits': dict(helldef_webscan_slow_limits.keys() | zip(helldef_webscan_slow_limits.values() | map('int'))),
+              'notfound_limit': helldef_webscan_notfound_limit | int,
+              'ban_rules': helldef_webscan_ban_rules | unique | list,
+              'allow_file': '/etc/hell-defense/allow.txt'} | to_nice_json }}
+        dest: /etc/hell-defense/webscan.json
+        owner: root
+        group: root
+        mode: "0644"
+      register: helldef_webscan_json
+
+    - name: 遮断の表
+      ansible.builtin.template:
+        src: webscan.nft.j2
+        dest: /etc/hell-defense/webscan.nft
+        owner: root
+        group: root
+        mode: "0644"
+      register: helldef_webscan_nft
+
+    - name: 数えて遮断するスクリプト
+      ansible.builtin.copy:
+        src: "{{ role_path }}/../hell_defense_base/files/hell-defense-ban"
+        dest: /usr/local/sbin/hell-defense-webscan-ban
+        owner: root
+        group: root
+        mode: "0755"
+      register: helldef_webscan_script
+
+    - name: 数えて遮断するサービス
+      ansible.builtin.copy:
+        src: hell-defense-webscan-ban.service
+        dest: /etc/systemd/system/hell-defense-webscan-ban.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: helldef_webscan_unit
+
+    - name: 遮断の表の書き方を確かめる
+      ansible.builtin.command:
+        argv: [nft, -c, -f, /etc/hell-defense/webscan.nft]
+      changed_when: false
+      when: not ansible_check_mode
+
+    # allow.txt は起動のときに読む。allow.txt が変われば表 (allow4、allow6) も変わるので、起動し直す
+    - name: 数えて遮断するサービスを (起動し直して) 動かす
+      ansible.builtin.systemd_service:
+        name: hell-defense-webscan-ban.service
+        enabled: true
+        daemon_reload: "{{ helldef_webscan_unit is changed }}"
+        state: >-
+          {{ 'restarted' if (helldef_webscan_json is changed or helldef_webscan_nft is changed
+             or helldef_webscan_script is changed or helldef_webscan_unit is changed)
+             else 'started' }}
+      when: not ansible_check_mode
+
+    # 起動してすぐに nft を確かめ、できなければ終わる (10 秒ごとに起動し直す)
+    - name: 数えて遮断するサービスが動き続けているか
+      ansible.builtin.command:
+        argv: [systemctl, is-active, hell-defense-webscan-ban.service]
+      register: helldef_webscan_ban_active
+      changed_when: false
+      until: helldef_webscan_ban_active.stdout == 'active'
+      retries: 5
+      delay: 2
+      when: not ansible_check_mode
+
+    - name: 印を付ける nginx の設定
+      ansible.builtin.template:
+        src: hell-defense-webscan.conf.j2
+        dest: "{{ helldef_os.nginx_conf_d }}/hell-defense-webscan.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      register: helldef_webscan_nginx
+
+    - name: nginx の設定を確かめる
+      ansible.builtin.command:
+        argv: [nginx, -t, -q]
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: nginx を読み直す
+      ansible.builtin.command:
+        argv: [systemctl, reload, nginx.service]
+      when: >-
+        not ansible_check_mode and helldef_webscan_nginx is changed and
+        helldef_webscan_nginx_active.stdout == 'active'
+  rescue:
+    - name: 入れられなかったので、すぐに元に戻す
+      ansible.builtin.command:
+        argv: [systemctl, start, --wait, hell-defense-rollback-webscan.service]
+      register: helldef_webscan_rolled_back
+      ignore_errors: true
+      when: not ansible_check_mode
+
+    - name: 戻せたので、タイマーを止める
+      ansible.builtin.command:
+        argv: [systemctl, stop, hell-defense-rollback-webscan.timer]
+      changed_when: false
+      ignore_errors: true
+      when: not ansible_check_mode and helldef_webscan_rolled_back is succeeded
+
+    - name: 止まる
+      ansible.builtin.fail:
+        msg: >-
+          webscan を入れられなかったので、元に戻した ({{ ansible_failed_task.name | default('') }}:
+          {{ ansible_failed_result.msg | default('') }})。
+          記録は /var/lib/hell-defense/rollback/webscan.log と journalctl -u hell-defense-webscan-ban.service
+
+- name: 確かめる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: confirm
+  when: not ansible_check_mode
+  vars:
+    guard_name: webscan
+    guard_check:
+      - /bin/sh
+      - -c
+      - >-
+        nginx -t -q &&
+        systemctl is-active -q hell-defense-webscan-ban.service &&
+        nft list set inet hell_webscan ban4 >/dev/null

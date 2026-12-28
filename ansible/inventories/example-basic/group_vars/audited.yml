@@ -1,0 +1,48 @@
+# 全部のサーバーに効く設定のサンプル。何も外さなければ、全部のモジュールを使い、集めるだけで送らない。
+#
+# 書き方: "#" のすぐ後ろか、空白 2 つ以上の後ろに文字がある行が設定。"#" を消すと効く。
+# - 「既定」と書いたものは、外しても変わらない。「例」は自分の環境の値に書き換えてから使う。
+# 説明: docs/guide/deploy_ja.md。項目の正本は roles/hell_audit_agent/defaults/main.yml
+
+# ---- 使うモジュール (例) ----
+# 標準添付 (aide、cargo、certs、docker、lynis、modsecurity、nginx、tailscale、webscan) と外部のモジュールを切る。
+# 書いていないものは使う (対象のソフトが入っていなければ何もしない)。コアのモジュールは切れない。
+# サーバーごとの違いは、host_vars の hellaudit_host_modules に書く
+#hellaudit_modules:
+#  webscan: false
+#  lynis: false
+
+# ---- 集める時刻 (既定) ----
+# systemd の OnCalendar。1 日 1 回にする。サーバーごとに最大 30 分ずれる
+#hellaudit_on_calendar: "*-*-* 05:00:00"
+
+# ---- 報告を hell-mon に送る (例) ----
+# 受け口のアドレス (https だけ)。書かなければ送らない。トークンはサーバーごとに host_vars に書く
+#hellaudit_receive_url: "https://100.64.0.1:8318"
+# 受け口の証明書が自己署名のとき、その cert.pem (配布元の上のパス)
+#hellaudit_receive_ca_src: /path/to/cert.pem
+
+# ---- ファイルの変化を AIDE で見る ----
+# 使うなら true (既定は false)
+#hellaudit_aide: true
+# 見るフォルダ (既定)
+#hellaudit_aide_paths: [/etc, /boot, /usr/local, /opt, /root/.ssh, /var/spool/cron]
+# 見ないもの。AIDE の正規表現で、/ から書く (例)
+#hellaudit_aide_excludes: ['/opt/app1/cache/']
+
+# ---- ビルド ----
+# 配布元で、監査サーバー用の hell-audit も作る (既定)
+#hellaudit_build_cli: true
+# 別の所でビルドした agent を配るときだけ、2 つとも書く (例)。書くと、配布元ではビルドしない
+#hellaudit_agent_src: /path/to/hell-audit-agent
+#hellaudit_agent_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+
+# ---- 防御 (defense.yml) に共通の設定 (例) ----
+# 遮断しない相手。自分の端末の接続元、監視の送信元など。防御を入れる前に必ず書く
+#helldef_allow: [203.0.113.10]
+# 遮断しない内側の範囲 (VPN など。既定は空)。Tailscale を使うなら次の範囲を書く
+#helldef_trusted_networks: [100.64.0.0/10, "fd7a:115c:a1e0::/48"]
+# ModSecurity (WAF) を使うときの、OWASP CRS のアーカイブの置き場所 (配布元の上のパス。例)。
+# 書かなければ ansible/files/coreruleset-<版>-minimal.tar.gz。サーバーからは取りに行かない。
+# 取り方と署名の確かめ方は docs/guide/defense_ja.md の「ModSecurity を入れる」
+#helldef_modsecurity_crs_archive: /path/to/coreruleset-4.32.0-minimal.tar.gz

@@ -1,0 +1,32 @@
+# 空 (既定) なら何もしない (meta: end_role は ansible-core 2.18 からなので、when で飛ばす)
+- name: 設定を確かめる
+  ansible.builtin.assert:
+    that:
+      - helldef_manual in ['present', 'absent']
+      - helldef_manual_max | int >= 1 and helldef_manual_max | int <= 10000
+      - helldef_manual_max_hours | int >= 1 and helldef_manual_max_hours | int <= 720
+      - helldef_manual_max_releases | int >= 0 and helldef_manual_max_releases | int <= 1000
+    fail_msg: >-
+      helldef_manual は present か absent。helldef_manual_max は 1 から 10000、helldef_manual_max_hours は
+      1 から 720、helldef_manual_max_releases は 0 から 1000
+    quiet: true
+  when: helldef_manual | length > 0
+
+# authorized_keys に書くので、改行や引用符で別の行や指定を足せないように、形を決める
+- name: 鍵と接続元を確かめる
+  ansible.builtin.assert:
+    that:
+      - helldef_manual_key | trim is match('^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]+)?$')
+      - helldef_manual_key | trim is not search('\n')
+      - helldef_manual_from | length > 0
+      - helldef_manual_from | map('string') | reject('match', '^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$') | list | length == 0
+      - helldef_manual_from | map('string') | select('search', '\n') | list | length == 0
+    fail_msg: >-
+      helldef_manual_key に hell-mon の公開鍵 (ssh-ed25519 の 1 行) を、helldef_manual_from に
+      hell-mon のアドレスか CIDR を書く
+    quiet: true
+  when: helldef_manual == 'present'
+
+- name: 入れるか外すか
+  ansible.builtin.include_tasks: "{{ helldef_manual }}.yml"
+  when: helldef_manual | length > 0

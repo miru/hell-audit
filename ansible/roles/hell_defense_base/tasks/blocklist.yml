@@ -1,0 +1,15 @@
+# scanblock と geoblock が使う、一覧から nftables のテーブルを作るスクリプトを入れる
+- name: nftables を入れる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: packages
+  vars:
+    helldef_want: [nftables]
+
+- name: 一覧から遮断のテーブルを作るスクリプト
+  ansible.builtin.copy:
+    src: hell-defense-blocklist
+    dest: /usr/local/sbin/hell-defense-blocklist
+    owner: root
+    group: root
+    mode: "0755"

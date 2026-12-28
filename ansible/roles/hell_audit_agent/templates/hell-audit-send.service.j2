@@ -1,0 +1,39 @@
+# hell-audit の role が置いたもの。手で変えても、次の実行で元に戻る
+[Unit]
+Description=hell-audit: 報告を送る
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/var/lib/hell-audit/report.json
+# 30 分おきに送り直し、12 回でやめる。次の日の報告のときには、また送れる
+StartLimitIntervalSec=20h
+StartLimitBurst=12
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hell-audit-send
+Restart=on-failure
+RestartSec=30min
+TimeoutStartSec=10min
+User=hell-audit
+# 読んで送るだけなので、ほかにできることを減らす
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+PrivateDevices=yes
+PrivateTmp=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077

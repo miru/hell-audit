@@ -1,0 +1,26 @@
+# hell-audit の role が置いたもの。手で変えても、次の実行で元に戻る
+# 基準から変わったファイルを AIDE で見る。パッケージのファイルは integrity モジュールが見る
+database_in=file:/var/lib/hell-audit/aide/aide.db.gz
+database_out=file:/var/lib/hell-audit/aide/aide.db.new.gz
+gzip_dbout=yes
+
+# 更新時刻と inode は見ない (同じ中身で書き直されただけのものを出さない)。
+# X は、ACL や拡張属性など、その AIDE が見られるもの全部
+HELLAUDIT = ftype+l+p+u+g+s+n+sha256+X
+# 中身が自動で書き換わるもの
+HELLAUDITMETA = ftype+l+p+u+g+n+X
+
+{% for path in hellaudit_aide_paths %}
+{{ path | replace('.', '[.]') }} HELLAUDIT
+{% endfor %}
+
+!/etc/ld\.so\.cache$
+!/etc/adjtime$
+!/etc/\.pwd\.lock$
+!/etc/mtab$
+# 証明書と鍵は更新のたびに変わる。renewal の設定には、certbot が次に問い合わせる時刻を書く
+!/etc/letsencrypt/(archive|live|keys|csr)/
+/etc/letsencrypt/renewal/ HELLAUDITMETA
+{% for pattern in hellaudit_aide_excludes %}
+!{{ pattern }}
+{% endfor %}

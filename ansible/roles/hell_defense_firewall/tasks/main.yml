@@ -1,0 +1,39 @@
+# 空 (既定) なら何もしない (meta: end_role は ansible-core 2.18 からなので、when で飛ばす)
+- name: 設定を確かめる
+  ansible.builtin.assert:
+    that:
+      - helldef_firewall in ['present', 'absent']
+      - helldef_firewall_default_incoming in ['deny', 'reject']
+      # 規則の書き方 (コマンドに argv で渡すが、書き間違いは先に止める)
+      - (helldef_firewall_rules + helldef_firewall_remove) | map(attribute='port') | map('string')
+        | reject('match', '^[0-9]{1,5}(:[0-9]{1,5})?$') | list | length == 0
+      - (helldef_firewall_rules + helldef_firewall_remove) | map(attribute='proto', default='tcp')
+        | reject('in', ['tcp', 'udp']) | list | length == 0
+      - (helldef_firewall_rules + helldef_firewall_remove) | map(attribute='from', default='any') | map('string')
+        | reject('match', '^(any|[0-9A-Fa-f:.]+(/[0-9]{1,3})?)$') | list | length == 0
+      - (helldef_firewall_rules + helldef_firewall_remove) | map(attribute='interface', default='lo') | map('string')
+        | reject('match', '^[A-Za-z0-9_.-]{1,15}$') | list | length == 0
+      - (helldef_firewall_rules + helldef_firewall_remove) | map(attribute='comment', default='') | map('string')
+        | reject('match', helldef_fw_comment_re) | list | length == 0
+      - helldef_firewall_zone is match('^[A-Za-z0-9_-]{0,17}$')
+      - helldef_firewall_log_ufw in ['off', 'low', 'medium', 'high', 'full']
+      - helldef_firewall_log_firewalld in ['off', 'all', 'unicast', 'broadcast', 'multicast']
+    fail_msg: >-
+      helldef_firewall は present か absent。規則の port は 22 か 8000:8010、proto は tcp か udp、
+      from は any か IP アドレスか CIDR、interface は英数字と _ . -、comment は 64 文字までで引用符なし
+    quiet: true
+  when: helldef_firewall | length > 0
+  vars:
+    # 引用符、\、制御文字を除く 64 文字まで
+    helldef_fw_comment_re: '^[^"''\\\x00-\x1f]{0,64}$'
+
+- name: 入れるか外すか
+  ansible.builtin.include_tasks: "{{ helldef_os.host_firewall }}.yml"
+  when: helldef_firewall | length > 0
+  vars:
+    helldef_fw_add: "{{ helldef_firewall_rules if helldef_firewall == 'present' else [] }}"
+    # absent でも、SSH のポートの規則は外さない (外すと、すぐに入れなくなる)。外すなら helldef_firewall_remove に書く
+    helldef_fw_del: >-
+      {{ helldef_firewall_remove if helldef_firewall == 'present' else
+         helldef_firewall_rules | rejectattr('port', 'eq', helldef_firewall_ssh_port | int)
+         | rejectattr('port', 'eq', helldef_firewall_ssh_port | string) | list }}

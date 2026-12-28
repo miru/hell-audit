@@ -1,0 +1,16 @@
+# 監査サーバー (hell-mon) の画面から、人が決めた相手を期限つきで遮断し、手動と自動 (webscan、portscan) の
+# 遮断を 1 つずつ解除するための窓口 (nftables の inet hell_manual、filter - 11)。
+# hell-mon は、遮断と解除だけができる鍵で、専用の利用者 hell-block に SSH で入る。ふつうのシェルは使えない。
+# present: 入れる。absent: 外す (手動の遮断は全部外れ、鍵と利用者も消す)。空 (既定) なら何もしない
+helldef_manual: ""
+
+# hell-mon の公開鍵 (ssh-ed25519 の 1 行)。この鍵は、ほかの用途に使わない
+helldef_manual_key: ""
+# その鍵で入れる接続元 (hell-mon のマシンのアドレスか CIDR)。必ず書く。例: [100.64.0.1]
+helldef_manual_from: []
+
+# 同時に遮断しておける数と、1 つの遮断の長さの上限 (時間)。鍵を盗まれたときに止められる範囲もこれで決まる
+helldef_manual_max: 200
+helldef_manual_max_hours: 168
+# 自動遮断から同時に外しておける数。0 なら、自動遮断は解除させない
+helldef_manual_max_releases: 20

@@ -1,0 +1,44 @@
+# contrib/ の外部モジュールの決まり。サーバーに触れるのは HostCtx を通したときだけ。
+# clippy は crate のフォルダから上に向かって探し、いちばん近い設定だけを使うので、根元の clippy.toml の分も書く。
+# 間違いを見つけるためのもので、悪意のあるコードを止めるものではない。組み込む前に人が読む。
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+disallowed-types = [
+  { path = "std::process::Command", reason = "HostCtx::run を使う" },
+  { path = "std::fs::File", reason = "HostCtx::read を使う" },
+  { path = "std::fs::OpenOptions", reason = "HostCtx::read を使う" },
+  { path = "std::net::TcpStream", reason = "モジュールは通信しない" },
+  { path = "std::net::TcpListener", reason = "モジュールは待ち受けない" },
+  { path = "std::net::UdpSocket", reason = "モジュールは通信しない" },
+  { path = "std::os::unix::net::UnixStream", reason = "モジュールは通信しない" },
+  { path = "std::os::unix::net::UnixListener", reason = "モジュールは待ち受けない" },
+  { path = "std::os::unix::net::UnixDatagram", reason = "モジュールは通信しない" },
+]
+disallowed-methods = [
+  { path = "std::fs::read", reason = "HostCtx::read を使う" },
+  { path = "std::fs::read_to_string", reason = "HostCtx::read を使う" },
+  { path = "std::fs::read_dir", reason = "HostCtx::list_files を使う" },
+  { path = "std::fs::read_link", reason = "HostCtx::list_files を使う" },
+  { path = "std::fs::metadata", reason = "HostCtx::exists か modified を使う" },
+  { path = "std::fs::symlink_metadata", reason = "HostCtx::exists を使う" },
+  { path = "std::fs::write", reason = "モジュールはサーバーを変えない" },
+  { path = "std::fs::copy", reason = "モジュールはサーバーを変えない" },
+  { path = "std::fs::rename", reason = "モジュールはサーバーを変えない" },
+  { path = "std::fs::hard_link", reason = "モジュールはサーバーを変えない" },
+  { path = "std::fs::set_permissions", reason = "モジュールはサーバーを変えない" },
+  { path = "std::fs::create_dir", reason = "モジュールはサーバーを変えない" },
+  { path = "std::fs::create_dir_all", reason = "モジュールはサーバーを変えない" },
+  { path = "std::fs::remove_file", reason = "モジュールはサーバーを変えない" },
+  { path = "std::fs::remove_dir", reason = "モジュールはサーバーを変えない" },
+  { path = "std::fs::remove_dir_all", reason = "モジュールはサーバーを変えない" },
+  { path = "std::os::unix::fs::symlink", reason = "モジュールはサーバーを変えない" },
+  { path = "std::env::var", reason = "環境変数で動きを変えない" },
+  { path = "std::env::var_os", reason = "環境変数で動きを変えない" },
+  { path = "std::env::vars", reason = "環境変数で動きを変えない" },
+  { path = "std::thread::spawn", reason = "モジュールはスレッドを作らない" },
+  { path = "std::process::exit", reason = "ほかのモジュールの結果まで失う" },
+  { path = "std::process::abort", reason = "ほかのモジュールの結果まで失う" },
+]

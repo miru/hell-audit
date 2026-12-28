@@ -1,0 +1,45 @@
+- name: 入っている unit
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ item }}"
+  loop: [hell-defense-geoblock-fetch.timer, hell-defense-geoblock-fetch.service, hell-defense-geoblock.service]
+  register: helldef_geoblock_units
+
+- name: タイマーとサービスを止める (サービスを止めるとテーブルを消す)
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    enabled: false
+    state: stopped
+  loop: "{{ helldef_geoblock_units.results | selectattr('stat.exists') }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not ansible_check_mode
+
+- name: テーブルが残っていれば消す
+  ansible.builtin.command:
+    argv: [nft, delete, table, inet, hell_geoblock]
+  register: helldef_geoblock_deleted
+  changed_when: helldef_geoblock_deleted.rc == 0
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: ファイルを消す (作った一覧も)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/hell-defense-geoblock.service
+    - /etc/systemd/system/hell-defense-geoblock-fetch.service
+    - /etc/systemd/system/hell-defense-geoblock-fetch.timer
+    - /usr/local/sbin/hell-defense-geoblock-fetch
+    - /etc/hell-defense/geoblock.conf
+    - /var/lib/private/hell-defense-geoblock
+    - /var/lib/hell-defense-geoblock
+    - /var/lib/hell-defense/geoblock
+    - /var/lib/hell-defense/rollback/geoblock
+    - /var/lib/hell-defense/rollback/geoblock.sh
+  register: helldef_geoblock_removed
+
+- name: systemd に読ませる
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: helldef_geoblock_removed is changed and not ansible_check_mode

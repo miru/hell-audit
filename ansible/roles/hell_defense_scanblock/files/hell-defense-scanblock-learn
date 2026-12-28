@@ -1,0 +1,99 @@
+#!/usr/bin/python3 -I
+"""hell-defense: ホストのファイアウォールが止めた送信元を、カーネルのログから学ぶ (scanblock)。
+
+    hell-defense-scanblock-learn --state /var/lib/hell-defense-scanblock --hours 25 \\
+        --prefix "[UFW BLOCK] " --days 90 --max 50000 --min-hits 1
+
+root でないサービス (DynamicUser、systemd-journal の組) で動き、学んだ一覧 learned.txt
+(1 行に「アドレス<タブ>最後に見た日」) だけを書く。確かめて読み込むのは root の hell-defense-blocklist。
+- --prefix の付いた入る向きの行 (IN= が空でない) の SRC を数え、--min-hits 回以上ならば入れる
+- すでに遮断している相手は [nft scanblock in] の行で見えるので、最後に見た日を新しくする
+- --days 日見なかった相手は外す。--max 件を超えたら、最後に見た日の古いものから外す
+- Tailscale の直接の通信 (UDP 41641) の行は使わない (起動の直後に、tailnet の許可より先に止まることがある)
+ログの中身は外から来たもの。アドレスとして読めるものだけを使う。
+"""
+import argparse, datetime, ipaddress, os, re, subprocess, sys, tempfile
+
+SRC = re.compile(r" SRC=([0-9A-Fa-f:.]{2,45}) ")
+INBOUND = re.compile(r" IN=[^ ]+ ")
+TAILSCALE = re.compile(r" PROTO=UDP SPT=\d+ DPT=41641 | PROTO=UDP SPT=41641 ")
+SELF = "[nft scanblock in] "
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--state", required=True)
+    p.add_argument("--hours", type=int, default=25)
+    p.add_argument("--prefix", action="append", default=[])
+    p.add_argument("--days", type=int, default=90)
+    p.add_argument("--max", type=int, default=50000)
+    p.add_argument("--min-hits", type=int, default=1)
+    a = p.parse_args()
+    today = datetime.date.today()
+    path = os.path.join(a.state, "learned.txt")
+
+    known = {}
+    try:
+        with open(path, encoding="ascii", errors="replace") as fh:
+            for line in fh:
+                f = line.rstrip("\n").split("\t")
+                try:
+                    known[str(ipaddress.ip_address(f[0]))] = datetime.date.fromisoformat(f[1])
+                except (ValueError, IndexError):
+                    continue
+    except FileNotFoundError:
+        pass
+
+    out = subprocess.run(
+        ["journalctl", "-q", "-o", "cat", "--no-pager", "_TRANSPORT=kernel", f"--since=-{a.hours}h"],
+        capture_output=True, text=True, errors="replace")
+    if out.returncode != 0:
+        sys.exit(f"journalctl が失敗した: {out.stderr.strip()[:200]}")
+    hits, refreshed, skipped = {}, 0, 0
+    for line in out.stdout.splitlines():
+        own = SELF in line
+        if not own and not any(pre in line for pre in a.prefix):
+            continue
+        if not INBOUND.search(line):
+            continue
+        if TAILSCALE.search(line):
+            skipped += 1
+            continue
+        m = SRC.search(line)
+        if not m:
+            continue
+        try:
+            addr = ipaddress.ip_address(m.group(1))
+        except ValueError:
+            continue
+        if not addr.is_global:
+            continue
+        key = str(addr)
+        if own:
+            if key in known:
+                known[key] = today
+                refreshed += 1
+            continue
+        hits[key] = hits.get(key, 0) + 1
+
+    added = 0
+    for key, n in hits.items():
+        if n >= a.min_hits:
+            added += key not in known
+            known[key] = today
+    limit = today - datetime.timedelta(days=a.days)
+    kept = sorted(((d, k) for k, d in known.items() if d >= limit), reverse=True)[: a.max]
+    expired = len(known) - len(kept)
+
+    fd, tmp = tempfile.mkstemp(dir=a.state, prefix=".learned.")
+    with os.fdopen(fd, "w") as fh:
+        for d, k in sorted(kept, key=lambda x: x[1]):
+            fh.write(f"{k}\t{d.isoformat()}\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+    print(f"[scanblock learn] {len(kept)} 件 (新しく {added} 件、見直し {refreshed} 件、外した {expired} 件、"
+          f"Tailscale の行を無視 {skipped} 件)", flush=True)
+
+
+if __name__ == "__main__":
+    main()

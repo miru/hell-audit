@@ -1,0 +1,5 @@
+# hell-defense: カーネルの設定の強化。Ansible (hell_defense_sysctl) が置く。手で書き換えない。
+# 値の理由は roles/hell_defense_sysctl/defaults/main.yml。外すときは helldef_sysctl: absent
+{% for k, v in (helldef_sysctl_values | combine(helldef_sysctl_extra)).items() %}
+{{ k }} = {{ v }}
+{% endfor %}

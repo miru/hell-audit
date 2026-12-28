@@ -1,0 +1,32 @@
+# 足した設定を外し、タイマーを入れる前の状態に戻す。パッケージは消さない (ほかでも使うかもしれないため)。
+# 更新が動いている途中でも、サービスは止めない (パッケージの入れ替えを途中で切らない)
+- name: 入れる前のタイマーの状態
+  ansible.builtin.slurp:
+    src: /var/lib/hell-defense/updates-timer-original
+  register: helldef_updates_original
+  failed_when: false
+
+- name: 足した設定を外す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ helldef_os.updates.config }}"
+    - "/etc/systemd/system/{{ helldef_os.updates.timer }}.d/hell-defense.conf"
+    - "/etc/systemd/system/{{ helldef_os.updates.service }}.d/hell-defense.conf"
+
+- name: タイマーを入れる前の状態に戻す
+  ansible.builtin.systemd:
+    name: "{{ helldef_os.updates.timer }}"
+    enabled: "{{ helldef_updates_was == 'enabled' }}"
+    masked: "{{ helldef_updates_was == 'masked' }}"
+    state: "{{ 'restarted' if helldef_updates_was == 'enabled' else 'stopped' }}"
+    daemon_reload: true
+  when: helldef_updates_original.content is defined and not ansible_check_mode
+  vars:
+    helldef_updates_was: "{{ helldef_updates_original.content | b64decode | trim }}"
+
+- name: 入れる前の状態の控えを消す
+  ansible.builtin.file:
+    path: /var/lib/hell-defense/updates-timer-original
+    state: absent

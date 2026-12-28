@@ -1,0 +1,32 @@
+// hell_defense_updates の role が置いたもの。手で変えても、次の実行で元に戻る。
+// 時刻は /etc/systemd/system/apt-daily-upgrade.timer.d/hell-defense.conf
+
+// apt.systemd.daily は、間隔を日付の差で数える。"1" のままだと、同じ日の 2 回目は何もしない。
+// "always" で、タイマーに呼ばれるたびに動かす
+APT::Periodic::Enable "1";
+APT::Periodic::Update-Package-Lists "always";
+APT::Periodic::Unattended-Upgrade "always";
+{% if helldef_updates_scope == 'all' %}
+
+// セキュリティの更新 (50unattended-upgrades の既定) に、ふつうの更新を足す。-proposed と -backports は入れない
+Unattended-Upgrade::Allowed-Origins {
+	"${distro_id}:${distro_codename}-updates";
+};
+{% endif %}
+{% if helldef_updates_origins | length > 0 %}
+
+Unattended-Upgrade::Origins-Pattern {
+{% for o in helldef_updates_origins %}
+	"{{ o }}";
+{% endfor %}
+};
+{% endif %}
+
+{% if helldef_updates_reboot_time | length > 0 %}
+// 再起動が要る更新のあと、この時刻に再起動する (ログイン中でも)
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "{{ helldef_updates_reboot_time }}";
+{% else %}
+Unattended-Upgrade::Automatic-Reboot "false";
+{% endif %}

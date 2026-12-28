@@ -1,0 +1,11 @@
+# hell-defense: CRS より先に読む除外 (helldef_modsecurity_exclusions)。番号は 1000100〜1000199。
+# Ansible (hell_defense_modsecurity) が置く。手で書き換えない。
+
+# Let's Encrypt の検証 (certbot の webroot) は検査しない。検証元のクラウドを遮断しないため
+SecRule REQUEST_FILENAME "@beginsWith /.well-known/acme-challenge/" \
+    "id:1000100,phase:1,pass,t:none,nolog,ctl:ruleEngine=Off,ctl:ruleRemoveById=1000250-1000259"
+{# ctl:ruleEngine=Off は、同じ phase の後のルールを止めない。limits.conf のルールは ctl:ruleEngine=On を
+   持つので、検査しないと書いた要求では、ルールそのものを外す #}
+{% for r in helldef_modsecurity_exclusions %}
+{{ r | regex_replace('(?i)(ctl:ruleEngine=Off)', '\\1,ctl:ruleRemoveById=1000250-1000259') }}
+{% endfor %}

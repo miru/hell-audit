@@ -1,0 +1,116 @@
+{#- 名前を nginx の正規表現にする。main.yml で英数字と . _ / - だけと確かめてある -#}
+{%- macro names(items) -%}
+{{ items | map('string') | map('replace', '.', '\\.') | join('|') }}
+{%- endmacro -%}
+# hell-defense: Web の探査に印を付ける。Ansible (hell_defense_webscan) が置く。手で書き換えない。
+# http { } の中で読まれる。印の付いた要求だけを journald に出し (SYSLOG_IDENTIFIER=webscan)、
+# hell-defense-webscan-ban.service が数えて nftables の inet hell_webscan に入れる。
+#   probe:  探すパス (隠しファイル、バックアップ、さかのぼり、プロキシの確認など。エラーを返した機器やアプリの名前)
+#   trap:   このサーバーに無い機器やアプリだけが持つパス (1 回で遮断)
+#   bad:    壊れた要求 (応答 {{ helldef_webscan_bad_status | join('、') }})
+#   waf:    ModSecurity が止めた要求 (応答 {{ helldef_webscan_waf_status | join('、') | default('なし', true) }})
+#   attack: ModSecurity が重大な攻撃として止めた要求 (応答 {{ helldef_webscan_attack_status | join('、') | default('なし', true) }})
+#   notfound: どれにも当たらず、応答が 404 (弱い印。{{ 'ほかの印と分けて数える' if helldef_webscan_notfound else 'このサーバーでは付けない' }})
+# 送信元と応答コードは nginx が決める値。攻撃者が書ける文字列は、パスの形を見るのにだけ使う。
+# 項目の理由は roles/hell_defense_webscan/defaults/main.yml
+
+{% set seen = '$hell_webscan_seen' if helldef_webscan_ignore_query_prefixes | length > 0 else '$request_uri' %}
+{% if helldef_webscan_ignore_query_prefixes | length > 0 %}
+# クエリに URL や検索の語が入るアプリでは、クエリを除いたパスだけを見る
+map $request_uri $hell_webscan_seen {
+    default $request_uri;
+{% for p in helldef_webscan_ignore_query_prefixes %}
+    "~^(?<hell_webscan_p{{ loop.index }}>{{ p | replace('.', '\\.') }}[^?]*)" $hell_webscan_p{{ loop.index }};
+{% endfor %}
+}
+
+{% endif %}
+map {{ seen }} $hell_webscan_path {
+    default "";
+{% for p in helldef_webscan_ignore_prefixes %}
+    "~^{{ p | replace('.', '\\.') }}" "";
+{% endfor %}
+{% if helldef_webscan_trap | length > 0 %}
+    "~*(^|/)({{ names(helldef_webscan_trap) }})($|[/?.])" trap;
+{% endif %}
+    "~*(^|/)\.({{ names(helldef_webscan_hidden) }})" probe;
+{% if helldef_webscan_probe_ext | length > 0 %}
+    "~*\.({{ names(helldef_webscan_probe_ext) }})($|[/?;])" probe;
+{% endif %}
+{% if helldef_webscan_probe_dirs | length > 0 %}
+    "~*^/({{ names(helldef_webscan_probe_dirs) }})($|[/?])" probe;
+{% endif %}
+    "~*\.({{ names(helldef_webscan_backup_ext) }})($|\?)" probe;
+    "~*(\.\./|%2e%2e|%00|%0a|%0d|/etc/passwd|jndi:)" probe;
+{% if helldef_webscan_apps | length > 0 %}
+    "~*(^|/)({{ names(helldef_webscan_apps) }})($|[/?.])" app;
+{% endif %}
+}
+
+# プロキシとして使えるかの確認。$request_uri は絶対 URI からホストを落とすので、要求の行で見る。
+# 要求の行を読めずに 400 になったときも、nginx は読めたところまでを $request に入れる
+map $request $hell_webscan_proxy {
+    default "";
+    "~^CONNECT " probe;
+    "~*^[a-z]+ [a-z][a-z0-9+.-]*://" probe;
+}
+
+# 決まった値が先に、正規表現が後に照らされる
+map $status $hell_webscan_status {
+    default "";
+{% for s in helldef_webscan_bad_status %}
+    {{ s }} bad;
+{% endfor %}
+{% for s in helldef_webscan_waf_status %}
+    {{ s }} waf;
+{% endfor %}
+{% for s in helldef_webscan_attack_status %}
+    {{ s }} attack;
+{% endfor %}
+    "~^[45]" err;
+}
+
+# 「パス/プロキシ:応答」を 1 つの印にする。正規表現は上から順に試される。
+# 重大な攻撃を先に、機器やアプリの名前はエラーを返したときだけ probe、壊れた要求は印のほかに何も無いときだけ
+map "$hell_webscan_path/$hell_webscan_proxy:$hell_webscan_status" $hell_webscan {
+    default "";
+    "~:attack$" attack;
+    "~^trap/" trap;
+    "~^probe/|/probe:" probe;
+    "~^app/.*:(bad|waf|err)$" probe;
+    "~:waf$" waf;
+    "/:bad" bad;
+}
+
+# 先頭の 2 つ (送信元、印) を遮断のサービスが、4 つ (と応答コード、ポート) を監査の webscan モジュールが読む。
+# 後ろは人が見るため (json の形でエスケープする)
+log_format hell_webscan escape=json '$remote_addr $hell_webscan $status $server_port "$request_method $request_uri"';
+
+access_log syslog:server=unix:/dev/log,tag=webscan,severity=info,nohostname hell_webscan if=$hell_webscan;
+{% if helldef_webscan_notfound %}
+
+# 弱い印: 上のどれにも当たらない 404。数えないのは、ブラウザやクローラーが自分から取りに来るものと、
+# 利用者のいるアプリの下 (危険な形の印は、そこでも付く)
+map $request_uri $hell_webscan_miss {
+    default notfound;
+{% for p in helldef_webscan_ignore_prefixes + helldef_webscan_notfound_ignore + helldef_webscan_notfound_ignore_prefixes %}
+    "~^{{ p | replace('.', '\\.') }}" "";
+{% endfor %}
+{% if helldef_webscan_notfound_well_known | length > 0 %}
+    "~^/\.well-known/({{ names(helldef_webscan_notfound_well_known) }})($|[/?])" "";
+{% endif %}
+}
+map "$hell_webscan:$status" $hell_webscan_notfound {
+    default "";
+    ":404" $hell_webscan_miss;
+}
+# 利用者の要求も入るので、クエリを残さない。長いパスも先頭だけにする
+map $request_uri $hell_webscan_plain {
+    default "";
+    "~^(?<hell_webscan_p0>[^?]{0,512})" $hell_webscan_p0;
+}
+log_format hell_webscan_notfound escape=json '$remote_addr $hell_webscan_notfound $status $server_port "$request_method $hell_webscan_plain"';
+
+# severity=debug: journald は、重さごとに分けて流量を制限する。404 を大量に起こされても、上の印が捨てられないように
+access_log syslog:server=unix:/dev/log,tag=webscan,severity=debug,nohostname hell_webscan_notfound if=$hell_webscan_notfound;
+{% endif %}

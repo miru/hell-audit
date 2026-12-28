@@ -1,0 +1,10 @@
+# role の中だけで使う値
+
+# 置くファイル。name は安全装置の控えの名前
+helldef_webscan_files:
+  - {name: nginx.conf, dest: "{{ helldef_os.nginx_conf_d }}/hell-defense-webscan.conf"}
+  - {name: unit, dest: /etc/systemd/system/hell-defense-webscan-ban.service}
+  - {name: script, dest: /usr/local/sbin/hell-defense-webscan-ban}
+  - {name: nft, dest: /etc/hell-defense/webscan.nft}
+  - {name: json, dest: /etc/hell-defense/webscan.json}
+

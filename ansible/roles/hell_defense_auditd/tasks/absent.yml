@@ -1,0 +1,73 @@
+# 規則と起動オプションを外し、auditd.conf とパッケージの規則を入れる前に戻す。
+# auditd は止めず、パッケージも消さない (入れる前から使っていたかもしれないため)
+- name: 規則のファイルを外す
+  ansible.builtin.file:
+    path: "/etc/audit/rules.d/{{ item }}"
+    state: absent
+  loop:
+    - 10-hell-defense-base.rules
+    - 30-hell-defense.rules
+    - 99-hell-defense-finalize.rules
+  register: helldef_auditd_removed
+
+- name: 入れる前のもの
+  ansible.builtin.stat:
+    path: "/var/lib/hell-defense/auditd-original/{{ item }}"
+  loop: [audit.rules, auditd.conf]
+  register: helldef_auditd_original
+
+- name: パッケージの規則と auditd.conf を戻す
+  ansible.builtin.copy:
+    src: "/var/lib/hell-defense/auditd-original/{{ item.item }}"
+    dest: "/etc/audit/{{ 'rules.d/' if item.item == 'audit.rules' else '' }}{{ item.item }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0640"
+  loop: "{{ helldef_auditd_original.results | selectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: helldef_auditd_restored
+
+- name: auditctl があるか
+  ansible.builtin.stat:
+    path: /usr/sbin/auditctl
+  register: helldef_auditd_ctl
+
+- name: 規則を読み直す
+  ansible.builtin.command:
+    argv: [augenrules, --load]
+  when: >-
+    not ansible_check_mode and helldef_auditd_ctl.stat.exists and
+    (helldef_auditd_removed is changed or helldef_auditd_restored is changed)
+  failed_when: false
+  register: helldef_auditd_reload
+
+- name: 固定されていたら、外れるのは次の起動から
+  ansible.builtin.debug:
+    msg: 規則が固定されていたので、外れるのは次の起動から
+  when: helldef_auditd_reload.rc | default(0) != 0
+
+- name: auditd.conf を読み直す
+  ansible.builtin.command:
+    argv: [systemctl, kill, --kill-whom=main, --signal=SIGHUP, auditd]
+  when: not ansible_check_mode and helldef_auditd_restored is changed
+  failed_when: false
+
+- name: 起動オプションを外す
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: kernel_args
+  vars:
+    helldef_kargs_name: audit
+    helldef_kargs: ["audit=1", "audit_backlog_limit={{ helldef_auditd_backlog }}"]
+    helldef_kargs_state: absent
+
+- name: 控えを消す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/lib/hell-defense/auditd-original
+    - /var/lib/hell-defense/rollback/auditd
+    - /var/lib/hell-defense/rollback/auditd.sh

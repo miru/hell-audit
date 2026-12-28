@@ -1,0 +1,137 @@
+- name: 一覧から遮断のテーブルを作るスクリプト
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: blocklist
+
+- name: 前から入っているか
+  ansible.builtin.command:
+    argv: [systemctl, is-active, hell-defense-geoblock.service]
+  register: helldef_geoblock_was
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: 安全装置
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: arm
+  when: not ansible_check_mode
+  vars:
+    guard_name: geoblock
+    guard_prepare: |
+      rm -rf /var/lib/hell-defense/rollback/geoblock
+      mkdir -m 0700 /var/lib/hell-defense/rollback/geoblock
+      if [ -d /var/lib/hell-defense/geoblock ]; then cp -a /var/lib/hell-defense/geoblock/. /var/lib/hell-defense/rollback/geoblock/; fi
+    guard_script: |
+      {% if helldef_geoblock_was.stdout == 'active' %}
+      rm -rf /var/lib/hell-defense/geoblock
+      cp -a /var/lib/hell-defense/rollback/geoblock /var/lib/hell-defense/geoblock
+      systemctl reload hell-defense-geoblock.service
+      {% else %}
+      systemctl disable --now hell-defense-geoblock-fetch.timer hell-defense-geoblock.service
+      nft list table inet hell_geoblock >/dev/null 2>&1 && nft delete table inet hell_geoblock
+      rm -rf /var/lib/hell-defense/geoblock
+      {% endif %}
+
+- name: 取ってくるスクリプト
+  ansible.builtin.copy:
+    src: hell-defense-geoblock-fetch
+    dest: /usr/local/sbin/hell-defense-geoblock-fetch
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: 国
+  ansible.builtin.template:
+    src: geoblock.conf.j2
+    dest: /etc/hell-defense/geoblock.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: helldef_geoblock_conf
+
+- name: ユニット
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - hell-defense-geoblock.service
+    - hell-defense-geoblock-fetch.service
+    - hell-defense-geoblock-fetch.timer
+  register: helldef_geoblock_units
+
+- name: systemd に読ませる
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: helldef_geoblock_units is changed and not ansible_check_mode
+
+- name: 受け入れた一覧があるか
+  ansible.builtin.stat:
+    path: /var/lib/hell-defense/geoblock/v4.txt
+  register: helldef_geoblock_accepted
+
+# 国を変えると、一覧は大きく減ることがある。減り方の上限に止められないように、前の一覧を捨てる
+# (安全装置は捨てる前の一覧を控えてある)
+- name: 国が変わったので、前の一覧を捨てる
+  ansible.builtin.file:
+    path: /var/lib/hell-defense/geoblock
+    state: absent
+  when: helldef_geoblock_conf is changed and helldef_geoblock_accepted.stat.exists
+
+- name: 一覧を作る
+  when: >-
+    not ansible_check_mode and
+    (helldef_geoblock_conf is changed or helldef_geoblock_units is changed or not helldef_geoblock_accepted.stat.exists)
+  block:
+    - name: RIR の統計から一覧を作って読み込む (数分かかる)
+      ansible.builtin.command:
+        argv: [systemctl, start, hell-defense-geoblock-fetch.service]
+  rescue:
+    - name: 取れなかった理由
+      ansible.builtin.command:
+        argv: [journalctl, -u, hell-defense-geoblock-fetch.service, -n, "15", --no-pager, -o, cat]
+      register: helldef_geoblock_why
+      changed_when: false
+      failed_when: false
+
+    - name: 元に戻して止まる
+      ansible.builtin.include_role:
+        name: hell_defense_base
+        tasks_from: abort
+      vars:
+        guard_name: geoblock
+        guard_reason: >-
+          国の一覧を作れなかった (サーバーから RIR へ https でつながるかを確かめる):
+          {{ helldef_geoblock_why.stdout_lines | default([]) | join(' / ') }}
+
+- name: 起動のときに読み込む
+  ansible.builtin.systemd_service:
+    name: hell-defense-geoblock.service
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: 毎週作り直す
+  ansible.builtin.systemd_service:
+    name: hell-defense-geoblock-fetch.timer
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: 遮断しない相手が変わったら、作り直す
+  ansible.builtin.systemd_service:
+    name: hell-defense-geoblock.service
+    state: reloaded
+  when: not ansible_check_mode and helldef_allow_file is changed
+
+- name: 確かめる
+  ansible.builtin.include_role:
+    name: hell_defense_base
+    tasks_from: confirm
+  when: not ansible_check_mode
+  vars:
+    guard_name: geoblock
+    guard_check: [nft, list, chain, inet, hell_geoblock, input]

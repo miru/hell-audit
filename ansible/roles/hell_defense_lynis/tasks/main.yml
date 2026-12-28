@@ -1,0 +1,19 @@
+# 空 (既定) なら何もしない (meta: end_role は ansible-core 2.18 からなので、when で飛ばす)
+- name: 設定を確かめる
+  ansible.builtin.assert:
+    that:
+      - helldef_lynis in ['present', 'absent']
+      - helldef_lynis_protocols | map('string') | reject('match', '^[a-z0-9_]+$') | list | length == 0
+    fail_msg: helldef_lynis は present か absent。helldef_lynis_protocols はカーネルモジュールの名前の一覧
+    quiet: true
+  when: helldef_lynis | length > 0
+
+# 項目ごとに、入れるか外すかを決める。SSH を先にする (入り直せなければ、ほかを変えずに止まる)
+- name: 項目ごとに入れるか外すか
+  ansible.builtin.include_tasks: "{{ helldef_lynis_part }}.yml"
+  loop: [ssh, protocols, mail, permissions, nginx]
+  loop_control:
+    loop_var: helldef_lynis_part
+  when: helldef_lynis | length > 0
+  vars:
+    helldef_lynis_on: "{{ helldef_lynis == 'present' }}"

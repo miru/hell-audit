@@ -1,0 +1,4 @@
+# hell-defense: lynis の SSH-7408。Ansible が置く。sshd は最初に読んだ値を使うので、ほかのファイルより前 (10-) に置く
+{% for key, value in helldef_lynis_ssh_want.items() %}
+{{ key }} {{ value }}
+{% endfor %}

@@ -1,0 +1,50 @@
+- name: 入れる前の値
+  ansible.builtin.slurp:
+    src: /var/lib/hell-defense/sysctl-original.json
+  register: helldef_sysctl_original
+  failed_when: false
+
+- name: 設定のファイルを外す
+  ansible.builtin.file:
+    path: /etc/sysctl.d/90-hell-defense.conf
+    state: absent
+  register: helldef_sysctl_removed
+
+- name: ufw の sysctl の設定から外す
+  ansible.builtin.blockinfile:
+    path: /etc/ufw/sysctl.conf
+    marker: "# {mark} hell-defense sysctl"
+    state: absent
+  failed_when: false
+
+- name: lynis の比較から外したものを戻す
+  ansible.builtin.blockinfile:
+    path: /etc/lynis/custom.prf
+    marker: "# {mark} hell-defense sysctl"
+    state: absent
+  failed_when: false
+
+# ファイルを消しても、動いているカーネルの値は残る。入れる前の値を書き戻す。
+# kernel.unprivileged_bpf_disabled を 1 にしたあとは、再起動まで戻せない
+- name: 入れる前の値に戻す
+  ansible.builtin.command:
+    argv: [sysctl, -w, "{{ item.key }}={{ item.value }}"]
+  loop: "{{ (helldef_sysctl_original.content | b64decode | from_json) | dict2items }}"
+  when: helldef_sysctl_original.content is defined and helldef_sysctl_removed is changed
+  register: helldef_sysctl_restored
+  failed_when: false
+
+- name: 戻せなかった値
+  ansible.builtin.debug:
+    msg: "{{ helldef_sysctl_restored.results | default([]) | selectattr('rc', 'defined') | rejectattr('rc', 'eq', 0) | map(attribute='item.key') | list }} は再起動で戻る"
+  when: helldef_sysctl_restored.results | default([]) | selectattr('rc', 'defined') | rejectattr('rc', 'eq', 0) | list | length > 0
+
+- name: 入れる前の値の控えを消す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/lib/hell-defense/sysctl-original.json
+    - /var/lib/hell-defense/rollback/sysctl.prev
+    - /var/lib/hell-defense/rollback/sysctl-ufw.conf
+    - /var/lib/hell-defense/rollback/sysctl.sh

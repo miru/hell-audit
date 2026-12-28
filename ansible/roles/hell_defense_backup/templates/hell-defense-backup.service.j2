@@ -1,0 +1,47 @@
+# hell_defense_backup の role が置いたもの。手で変えても、次の実行で元に戻る
+[Unit]
+Description=hell-defense: restic のバックアップ
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/hell-defense/backup/env
+
+[Service]
+Type=oneshot
+# 入っているパッケージの一覧を先に書く。dnf はログ (/var/log/dnf.log) と履歴のデータベースに書くので、
+# この手順だけは下の制限を付けずに動かす (+)。書けなくても失敗にはしない
+ExecStartPre=+/usr/local/sbin/hell-defense-backup --package-lists
+ExecStart=/usr/local/sbin/hell-defense-backup --skip-package-lists
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec={{ helldef_backup_timeout }}
+UMask=0077
+# 読むのは全体、書くのはキャッシュ、結果、パッケージの一覧だけ
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/cache/hell-defense-backup /var/lib/hell-defense/backup /var/backups/hell-defense-packages
+{% if helldef_backup_local_repository | length > 0 %}
+# 保管先がこのサーバーの中のフォルダ
+ReadWritePaths=-{{ helldef_backup_local_repository }}
+{% endif %}
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+NoNewPrivileges=yes
+# root でも、全部のファイルを読む権限 (DAC_READ_SEARCH) 以外は持たせない
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

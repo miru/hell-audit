@@ -1,0 +1,68 @@
+#!/bin/bash
+# hell-audit の role が置いたもの。手で変えても、次の実行で元に戻る
+# 基準からの差分を見て、説明できるものなら、理由を付けて今の状態を新しい基準にする。
+#   sudo /usr/local/sbin/hell-audit-aide-accept          差分を見せ、理由を聞いて、基準を作り直す
+#   sudo /usr/local/sbin/hell-audit-aide-accept --check  差分を見せるだけ
+set -euo pipefail
+umask 077
+conf=/etc/hell-audit/aide.conf
+dir=/var/lib/hell-audit/aide
+db=$dir/aide.db.gz
+new=$dir/aide.db.new.gz
+
+[[ "$(id -u)" == 0 ]] || { echo "root で動かす" >&2; exit 1; }
+case "${1-}" in
+  "") mode=--update ;;
+  --check) mode=--check ;;
+  *) sed -n '3,5p' "$0" >&2; exit 2 ;;
+esac
+exec 9>"$dir/lock"
+flock -n 9 || { echo "ほかで動いている" >&2; exit 1; }
+report=$(mktemp)
+trap 'rm -f "$report" "$dir/aide.db.new.gz"' EXIT
+
+# 1〜7 は差分があるという意味
+code=0
+timeout 30m aide --config "$conf" "$mode" >"$report" 2>&1 || code=$?
+# ファイル名は誰かが付けたものなので、端末を操作する文字を出さない
+LC_ALL=C cat -v <"$report"
+((code != 124)) || {
+  echo "aide が 30 分で終わらない。基準は変えていない。大きなファイルを探し、消すか hellaudit_aide_excludes に足す:" >&2
+  echo "  sudo find {{ hellaudit_aide_paths | join(' ') }} -xdev -type f -size +1G" >&2
+  exit 1
+}
+((code <= 7)) || { echo "aide が失敗した (終了コード $code)。基準は変えていない" >&2; exit 1; }
+hash() { sha256sum "$1" | cut -d' ' -f1; }
+recorded=1
+grep -qsF "$(hash "$db")" "$dir/accepted.log" || recorded=0
+((recorded)) || echo "今の基準には、理由の記録が無い。誰かが基準を置き換えたかもしれない"
+# AIDE は、読めなかったファイルと、比べられる属性が変わったファイルを、差分の件数にも終了コードにも入れない
+grep -q '^ *\(WARNING\|ERROR\): ' "$report" &&
+  echo "読めなかったものがある (上の WARNING)。このまま基準にすると、その改ざんに気付けない"
+uncompared=0
+# ケーパビリティ (caps) だけの違いは、拡張属性の差分としても出る
+grep 'in databases has different attributes: ' "$report" | grep -qv ': [+-]caps$' && uncompared=1
+((uncompared == 0)) || echo "基準と比べられないファイルがある (上の different attributes)"
+[[ "$mode" == --update ]] || exit 0
+if ((code > 0 || uncompared)); then
+  [[ -s "$new" ]] || { echo "新しい基準ができていない" >&2; exit 1; }
+  echo
+  echo "上の差分が、自分のした変更やパッケージの更新で説明できるかを確かめる。できなければ、空のまま Enter でやめる"
+elif ((recorded)); then
+  echo "差分は無い。基準は変えていない"
+  exit 0
+else
+  # 差分が無くても、記録が無いままだと所見が消えない
+  echo "差分は無い。基準が置き換わった理由が分かれば、今の基準に付ける。分からなければ、空のまま Enter でやめる"
+fi
+read -r -p "理由: " reason || true
+reason=$(printf '%s' "${reason-}" | LC_ALL=C tr -d '\000-\037\177')
+[[ -n "$reason" ]] || { echo "やめた。基準は変えていない"; exit 1; }
+if ((code == 0 && uncompared == 0)); then new=$db; fi
+# 途中で止まっても「記録の無い基準」にならないように、先に記録する
+printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SUDO_USER:-root}" \
+  "$(hash "$new")" "$reason" >>"$dir/accepted.log"
+[[ "$new" != "$db" ]] || { echo "今の基準に理由を付けた"; exit 0; }
+cp -p "$db" "$dir/aide.db.prev.gz"
+mv "$new" "$db"
+echo "新しい基準にした。前の基準は $dir/aide.db.prev.gz"

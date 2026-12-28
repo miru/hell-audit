@@ -1,0 +1,16 @@
+# hell-audit の role が置いたもの。手で変えても、次の実行で元に戻る
+[Unit]
+Description=hell-audit: 事実を集める (読むだけ)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hell-audit-agent collect --output /var/lib/hell-audit/report.json
+{% if hellaudit_receive_url %}
+# 前の日の分を送り直している途中なら、新しい報告で始めからやり直す。送れなくても、集めたことは成功のまま
+ExecStartPost=-/usr/bin/systemctl --no-block restart hell-audit-send.service
+{% endif %}
+# 全部のパッケージのファイルを読む integrity と、lynis に時間がかかる
+TimeoutStartSec=3h
+Nice=19
+IOSchedulingClass=idle
+# ProtectSystem や NoNewPrivileges などは、監査で見える世界を変えるので付けない (docs/ai/DECISIONS.md の D23)

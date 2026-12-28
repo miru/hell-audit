@@ -1,0 +1,53 @@
+# hell-defense: ポートの走査を繰り返す相手の遮断を延ばす。Ansible (hell_defense_portscan) が置く。手で書き換えない。
+# 1 回目の遮断は、hell-defense-portscan.service が読み込む nftables の規則が行う (このサービスが止まっていても働く)。
+# このサービスは、2 回目からの遮断を延ばし、表が作り直されたときに控え (/var/lib/hell-defense-portscan) から戻す。
+[Unit]
+Description=hell-defense: extend the bans of repeated port scanners (nft inet hell_portscan)
+Requires=hell-defense-portscan.service
+After=hell-defense-portscan.service systemd-journald.service
+# 起動に失敗し続けるときは、10 分に 5 回でやめる
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/hell-defense-portscan-ban /etc/hell-defense/portscan.json
+Restart=on-failure
+RestartSec=10s
+
+# root でなく、その場限りのユーザーで動かす。できるのは journald を読むこと (systemd-journal) と、
+# nft の集合に足すこと (CAP_NET_ADMIN) だけ
+DynamicUser=yes
+# 遮断の控え。繰り返す相手の遮断を延ばすのに使う
+StateDirectory=hell-defense-portscan
+StateDirectoryMode=0700
+SupplementaryGroups=systemd-journal
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# ProcSubset=pid は使わない。/proc/sys が見えなくなり、journalctl が boot ID を読めずに終わる
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+IPAddressDeny=any
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

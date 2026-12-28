@@ -1,0 +1,21 @@
+[package]
+name = "hell-audit-agent"
+description = "監査されるサーバーで動き、事実を集めて報告を書く"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hell-audit-core.workspace = true
+hell-audit-modules.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rustix.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+time.workspace = true

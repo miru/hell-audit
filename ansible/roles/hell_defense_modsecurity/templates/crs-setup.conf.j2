@@ -1,0 +1,28 @@
+# hell-defense: CRS {{ helldef_modsecurity_crs_version }} の設定 (crs-setup.conf.example から要るものだけ)。
+# Ansible (hell_defense_modsecurity) が置く。手で書き換えない。
+# 異常スコア方式: ルールに当たるたびに点数を足し、REQUEST-949 の 949110 が合計 5 以上 (critical 1 つ分) で止める。
+
+# 当たったら記録して先へ進む (止めるのは 949110 と critical.conf だけ)。
+# 949110 の deny は応答コードを書いていないので、ここの status になる (webscan の印 waf)
+SecDefaultAction "phase:1,log,auditlog,pass,status:{{ helldef_modsecurity_block_status }}"
+SecDefaultAction "phase:2,log,auditlog,pass,status:{{ helldef_modsecurity_block_status }}"
+
+SecAction \
+    "id:900000,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/{{ helldef_modsecurity_crs_version }}',\
+    setvar:tx.blocking_paranoia_level={{ helldef_modsecurity_paranoia | int }}"
+
+SecAction \
+    "id:900990,\
+    phase:1,\
+    pass,\
+    t:none,\
+    nolog,\
+    tag:'OWASP_CRS',\
+    ver:'OWASP_CRS/{{ helldef_modsecurity_crs_version }}',\
+    setvar:tx.crs_setup_version={{ helldef_modsecurity_crs_version | replace('.', '') }}"
