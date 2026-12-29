@@ -782,6 +782,6 @@ Release in this order. If any step is missing, do not release.
 3. Confirm that `tools/self-audit.sh --release vX.Y.Z` passes
 4. Merge `develop` into `main` with a merge commit
 5. Confirm step 3 again on `main` and create a signed tag
-6. Build and check the public contents and add them to `main` in the public repository
+6. Push `main` and the tag, and create the GitHub release
 
 Step 3 fails when the record is missing, has unfinished items, or when anything other than `docs/` and `changelog.md` changed after the review.
