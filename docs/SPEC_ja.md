@@ -782,6 +782,6 @@ flowchart LR
 3. `tools/self-audit.sh --release vX.Y.Z` が合格することを確かめる
 4. `develop` を `main` へ、マージコミットでマージする
 5. `main` で 3 をもう一度確かめ、署名したタグを付ける
-6. 公開用の中身を作って点検し、公開のリポジトリの `main` に入れる
+6. `main` とタグを push し、GitHub のリリースを作る
 
 3 は、記録が無いか、終わっていない項目があるか、見直したあとに `docs/` と `changelog.md` のほかが変わっていれば失敗する。
