@@ -1,6 +1,13 @@
 # 変更の記録
 
-## 次の版 (未リリース)
+## 0.3.0 (2026-12-29)
+
+初めての正式なリリース (D102)。0.2.0 から入れ替えるときに気をつけること:
+
+- agent と監査サーバーの `hell-audit` を一緒に新しくする。モジュール configs の版が 2 になり、片方だけだと `evaluation_failed` になる。入れた最初の報告では、configs は前と比べない
+- 防御の role `hell_defense_webscan` は、agent と hell-mon (0.5.0 以降) を新しくした後に入れる。入れた直後に、過去 24 時間の記録で新しく遮断される相手が出ることがある
+- `hell_defense_portscan` は python3 が要る。`helldef_*_repeat_ban_days` を短くすると、いまの長い遮断も縮む
+- `hell_defense_modsecurity` を使うサーバーは、OWASP CRS 4.32.0 のアーカイブを `ansible/files/` に置いてから動かす
 
 ### 2026-12-22
 
@@ -42,7 +49,7 @@
 - webscan の role を入れると、cloud-init の有効なサーバー (Ubuntu 26.04 で確認) が、再起動のときにネットワークを始められず起動し終えなかったのを直した (D96)。`tools/test-boot.sh` (再起動の試験) を足し、`tools/self-audit.sh` で unit の順序を確かめるようにした
 - webscan に `helldef_webscan_ignore_query_prefixes` を足した。書いたパスの先頭では、クエリを除いて見る。クエリに URL や検索の語が入るアプリの利用者を遮断しないため (既定は空で、前と同じ)
 - `tools/test-manual-block.sh` を足した。使い捨ての Linux で、本物の sshd と nftables を使って、遮断、解除、鍵でできないこと、外すことを確かめる
-- 防御の role `hell_defense_webscan` が、ゆっくり探す相手も遮断するようにした (D97)。24 時間に、危険な形のパス (`probe`) を 3 種類要求した送信元を止める。10 分の規則はそのまま。**入れた直後に、過去 24 時間の記録で新しく遮断される相手が出ることがある**
+- 防御の role `hell_defense_webscan` が、ゆっくり探す相手も遮断するようにした (D97)。24 時間に、危険な形のパス (`probe`) を 3 種類要求した送信元を止める。10 分の規則はそのまま。**入れた直後に、過去 24 時間の記録で新しく遮断される相手が出ることがある**。Python 3.9 (RHEL 9 系の標準) では構文の誤りになり、webscan と portscan の遮断のサービスが始まらない書き方が 1 か所あったのを、2026-12-29 に直した
 - 同じ role が、どの印にも当たらない 404 に弱い印 `notfound` を付け、違うパスの数を記録するようにした。`bad` の 24 時間の数と、同じ /24 の探査も記録する。どれも既定では遮断しない。遮断に使う規則は `helldef_webscan_ban_rules` で選ぶ (決め方は防御の手引き)。404 の印は `helldef_webscan_notfound: false` で切れる
 - webscan が、UTF-8 でない文字を含む要求と、長い要求を数えていなかったのを直した (D98)。探査の URI に 1 バイト足すだけで、遮断を逃れられた
 - 監査のモジュール webscan に、記録だけの規則に届いた送信元 (`webscan_watched`) と、遮断されないまま続けて来ている送信元 (`webscan_persistent`) を足した。どちらも info。**role より先に agent と hell-mon を新しくする** (前の版は、新しい印を知らない印や誤りとして出す)
@@ -55,6 +62,16 @@
 
 - 外部コマンドをいくつかのスレッドから同時に始めると、macOS で、ほかのコマンドの出力の受け口を引き継いだまま残り、「出力を開いたままのプロセスが残った」で失敗することがあったのを直した。始めるところだけを 1 つずつにした (`crates/core/src/runner.rs`)。今の `hell-audit` と agent はコマンドを 1 つずつ動かすので、起きていたのはテストだけ
 - モジュール configs が、防御の role の設定 (`/etc/hell-defense/` と `/etc/hell-defense/modsecurity/` の直下)、`/etc/systemd/system/` の `.socket`、手動の遮断の鍵 (`/home/hell-block/.ssh/authorized_keys`) も見るようにした (D100)。AIDE の基準を作り直しても、変わったファイルが次の報告に出る。鍵の `from=` と `command=` の中身だけが変わったときも気付く。CRS の本体と `/etc/hell-defense/backup/` は見ない。**モジュールの版が 2 になるので、agent と監査サーバーの `hell-audit` を一緒に新しくする。** 入れた最初の報告は前と比べない
+
+### 2026-12-29
+
+- 開発を `develop` で行い、リリースのときに `main` へマージする流れにした (D101)。開発者向けの手引き (日英) に、ブランチと、公開のリポジトリに入れるまでのリリースの手順を書いた
+- 監査されるサーバーの 1 台が、報告の中の数を極端に大きくすると、足し算があふれて `hell-audit` が止まり、ほかのサーバーの監査と MCP も止まったのを直した (logins と pro)。ほかのモジュールでも、判定の中の不具合 (panic) はそのモジュールの `evaluation_failed` にして、残りの監査を続ける。モジュールの決まりの確かめ (`Sample::check`) は、大きすぎる数でも panic しないことを見る
+- MCP の答えの文の中の `<` と `>` を `\u003c` と `\u003e` で書くようにした。報告の中の文が、AI に渡す文の区切りに見えないようにするため
+- RHEL 系の sudo は `/usr/local/bin` と `/usr/local/sbin` を探さないので、手引きの `hell-audit-agent` と `hell-defense-manual` のコマンドをパス付きに直した。`tools/test-manual-block.sh` も RHEL 系で動くようにした
+- 防御の role `hell_defense_manual` を外すとき、直前まで hell-mon が命じていると、利用者 `hell-block` を消せずに失敗することがあったのを直した (Ubuntu 26.04 と Rocky Linux 9 の VM で確認)
+- 版を 0.3.0 にした (D102)
+- 仕様書 (日本語版と英語版) に、`docs/ai/SPEC_CHANGES.md` の S31〜S43 (AI の見立ての形、GitHub の勧告との照合、別の道具の AIDE と webscan、遮断の延長、手動の遮断、configs の見る場所、リリースの順番など) を入れ、版の表記を 0.3.0 にした
 
 ## 0.2.0 (2026-12-21)
 

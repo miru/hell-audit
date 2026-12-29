@@ -1,6 +1,6 @@
 # hell-audit 仕様書
 
-版 0.2.0 の実装の仕様。[English](SPEC_en.md)
+版 0.3.0 の実装の仕様。[English](SPEC_en.md)
 
 使い方と内部のしくみは [文書の案内](README_ja.md) から読む。この仕様書は、所見の code、重大度、方針の項目の正本とする。
 
@@ -13,7 +13,7 @@
 | `contrib/<id>` | 外部モジュール (第三者が作るもの)。今は見本の `example-service` だけで、見本は組み込まない | 両方 |
 | `crates/agent` | `hell-audit-agent`。事実を集めて報告を書く | 監査されるサーバー (Linux) |
 | `crates/hell-audit` | `hell-audit`。報告を判定し、レポート、通知、AI のための MCP のサーバーを持つ | 監査サーバー (macOS、Linux) |
-| `crates/cve` | パッケージとクレートの版を、OSV.dev、CISA KEV、FIRST EPSS、OWASP CRS と照らす | 監査サーバー |
+| `crates/cve` | パッケージとクレートの版を、OSV.dev、CISA KEV、FIRST EPSS、方針に書いた部品の GitHub の勧告、OWASP CRS と照らす | 監査サーバー |
 
 ```mermaid
 flowchart LR
@@ -278,15 +278,17 @@ Ubuntu は `dpkg --verify` と `/var/lib/dpkg/info/*.list`、RHEL 系は `rpm -V
 | code | 重大度 | 条件 (既定) | 方針の項目 |
 | --- | --- | --- | --- |
 | `package_file_modified` | warning | 中身がパッケージと違うファイルが増えた (前からあれば info) | |
-| `unowned_system_file` | warning | `/usr/bin`、`/usr/sbin`、systemd、PAM、udev、polkit のフォルダに、どのパッケージのものでもないファイルが増えた (前からあれば info) | |
+| `unowned_system_file` | warning | `/usr/bin`、`/usr/sbin`、systemd、PAM、udev、polkit のフォルダに、どのパッケージのものでもないファイルが増えた (前からあれば info) | `expected_unowned` |
 | `package_file_missing` | info | 無くなったパッケージのファイルが増えた | |
 | `config_file_modified` | info | 変わった設定ファイルが増えた | |
+
+`expected_unowned` には、どのパッケージのものでもなくてよいと確かめたファイルのパスを書く (既定は空)。パスの全体が同じものだけを判定から外す。事実と、数の推移 (`unowned_files`) には残る。
 
 比べる相手はサーバーの中の記録なので、root を取った相手はごまかせる。何も出ないことは、改ざんが無いことの証明にならない。
 
 #### configs
 
-決まった設定のファイルの SHA-256 を残す。中身は送らない。root が要る。見る場所は、`/etc/sudoers` と `/etc/sudoers.d/`、`/etc/ssh/sshd_config` と `sshd_config.d/`、`/etc/crontab` と `/etc/cron.d/`、`/etc/systemd/system/` の `.service` と `.timer`、`/etc/systemd/network/`、`/etc/docker/daemon.json`、`/etc/nginx/` の `nginx.conf`、`conf.d/`、`sites-available/`、`/usr/local/sbin/`、`/etc/audit/auditd.conf` と `rules.d/`、`/etc/default/grub.d/`、`/etc/letsencrypt/renewal/*.conf` (certbot が書き換える `ari_retry_after` の行を除く)。Debian 系は加えて `/var/spool/cron/crontabs/`、`/etc/ufw/user.rules` と `user6.rules`、`/etc/nftables.conf`、`/etc/netplan/*.yaml`、`/etc/apt/apt.conf.d/`、`sources.list`、`sources.list.d/`。RHEL 系は加えて `/var/spool/cron/`、`/etc/sysconfig/nftables.conf`、`/etc/firewalld/firewalld.conf` と `zones/*.xml`、`/etc/yum.repos.d/*.repo`、`/etc/dnf/dnf.conf` と `automatic.conf`。フォルダは直下のファイルだけを見る。フォルダの中の `/dev/null` へのリンク (`systemctl mask` したユニットなど) は、空のファイルとして扱う。見る場所を変えたら、モジュールの版を上げる。
+決まった設定のファイルの SHA-256 を残す。中身は送らない。root が要る。見る場所は、`/etc/sudoers` と `/etc/sudoers.d/`、`/etc/ssh/sshd_config` と `sshd_config.d/`、`/etc/crontab` と `/etc/cron.d/`、`/etc/systemd/system/` の `.service`、`.socket`、`.timer`、`/etc/systemd/network/`、`/etc/docker/daemon.json`、`/etc/nginx/` の `nginx.conf`、`conf.d/`、`sites-available/`、`/usr/local/sbin/`、`/etc/audit/auditd.conf` と `rules.d/`、`/etc/default/grub.d/`、防御の role の `/etc/hell-defense/` と `/etc/hell-defense/modsecurity/` (CRS の本体は見ない)、`/home/hell-block/.ssh/authorized_keys`、`/etc/letsencrypt/renewal/*.conf` (certbot が書き換える `ari_retry_after` の行を除く)。Debian 系は加えて `/var/spool/cron/crontabs/`、`/etc/ufw/user.rules` と `user6.rules`、`/etc/nftables.conf`、`/etc/netplan/*.yaml`、`/etc/apt/apt.conf.d/`、`sources.list`、`sources.list.d/`。RHEL 系は加えて `/var/spool/cron/`、`/etc/sysconfig/nftables.conf`、`/etc/firewalld/firewalld.conf` と `zones/*.xml`、`/etc/yum.repos.d/*.repo`、`/etc/dnf/dnf.conf` と `automatic.conf`。フォルダは直下のファイルだけを見る。フォルダの中の `/dev/null` へのリンク (`systemctl mask` したユニットなど) は、空のファイルとして扱う。見る場所を変えたら、モジュールの版を上げる。
 
 | code | 重大度 | 条件 (既定) | 方針の項目 |
 | --- | --- | --- | --- |
@@ -376,7 +378,7 @@ nginx の ModSecurity v3 を対象にする。`nginx -T`、`date +%z` と、JSON
 
 #### webscan
 
-防御の role の webscan が入れた nginx の印 (`_SYSTEMD_UNIT=nginx.service`、`SYSLOG_IDENTIFIER=webscan`) と、遮断のサービス `hell-defense-webscan-ban.service` の journal のこの 24 時間を読む。root が要る。`/etc/nginx/conf.d/hell-defense-webscan.conf` が無ければ使わない。要求の URI は攻撃者が書けるので、印、数、送信元のアドレスだけを残す。遮断中の数は blocks が数える。
+防御の role の webscan が入れた nginx の印 (`_SYSTEMD_UNIT=nginx.service`、`SYSLOG_IDENTIFIER=webscan`) と、遮断のサービス `hell-defense-webscan-ban.service` の journal のこの 24 時間を読む。root が要る。role の `hellaudit_webscan_unit` に unit のファイルを書くと、`/etc/hell-audit/webscan/ban.service` にリンクを置き、防御の role のサービスの代わりに、その unit の journal を読む (ログの形が同じもの)。リンクの先が今ある `.service` でなければ失敗にする。リンクも `/etc/nginx/conf.d/hell-defense-webscan.conf` も無ければ使わない。要求の URI は攻撃者が書けるので、印、数、送信元のアドレスだけを残す。遮断中の数は blocks が数える。
 
 | code | 重大度 | 条件 |
 | --- | --- | --- |
@@ -384,6 +386,8 @@ nginx の ModSecurity v3 を対象にする。`nginx -T`、`date +%z` と、JSON
 | `webscan_log_unreadable` | warning | 印の行のうち、送信元、応答コード、ポートが読めない行がある |
 | `webscan_unknown_marks` | warning | 遮断のサービスの知らない印が付いた要求がある (数えられずに捨てられている可能性がある) |
 | `webscan_bans` | info | 印の付いた要求か、新しい遮断がある |
+| `webscan_watched` | info | 遮断に使っていない規則に、送信元が届いた (`[webscan watch]`) |
+| `webscan_persistent` | info | 遮断も許可もされていない、印の付いた送信元が、前の報告から続けて来ている |
 
 #### docker
 
@@ -435,7 +439,7 @@ nginx の ModSecurity v3 を対象にする。`nginx -T`、`date +%z` と、JSON
 
 #### aide
 
-role で `hellaudit_aide: true` にしたときだけ動く。`aide --check` の結果を、基準からの差分として出す。root が要る。報告の形、件数、終了コードのどれかが合わなければ失敗にする。載せるパスは種類ごとに 500 件、長さの合計で 64 KB まで。載せきれないものの変化は、全体のハッシュで知らせる。
+role で `hellaudit_aide: true` にするか、`hellaudit_aide_existing` (`config`、`database`、`accepted`) を書いたときだけ動く。後のほうは、別の道具が使っている AIDE の設定、基準、受け入れの記録を読むだけで、どれも書き換えない。2 つは一緒に使えない。`aide --check` の結果を、基準からの差分として出す。root が要る。報告の形、件数、終了コードのどれかが合わなければ失敗にする。載せるパスは種類ごとに 500 件、長さの合計で 64 KB まで。載せきれないものの変化は、全体のハッシュで知らせる。
 
 | code | 重大度 | 条件 |
 | --- | --- | --- |
@@ -450,13 +454,13 @@ role で `hellaudit_aide: true` にしたときだけ動く。`aide --check` の
 ```mermaid
 flowchart LR
   R["報告<br>packages、cargo の事実"] --> J["hell-audit cve"]
-  X["OSV.dev<br>CISA KEV<br>FIRST EPSS<br>OWASP CRS"] --> J
+  X["OSV.dev<br>CISA KEV<br>FIRST EPSS<br>OWASP CRS<br>GitHub の勧告"] --> J
   P["方針<br>[modules.cve]"] --> J
   J --> F[所見]
   J --> K["控え (--cache)"]
 ```
 
-監査サーバーで動き、`packages` と `cargo` の版を OSV.dev、CISA KEV、FIRST EPSS と照らす。ModSecurity の監査ログに OWASP CRS の版があれば、GitHub で新しいリリースを探す。方針は `[modules.cve]` に書く。所見は部品 (ソースパッケージか `<プログラム>:<クレート>`) ごとにまとめる。プログラムの名前を `internet` に書くと、そのクレートを外から届くものとみなす。報告にフォルダを渡すと、その中で `generated_at` がいちばん新しい報告 (`report` が判定するのと同じもの) を照らす。
+監査サーバーで動き、`packages` と `cargo` の版を OSV.dev、CISA KEV、FIRST EPSS、方針に書いた部品の GitHub の勧告と照らす。ModSecurity の監査ログに OWASP CRS の版があれば、GitHub で新しいリリースを探す。方針は `[modules.cve]` に書く。所見は部品 (ソースパッケージか `<プログラム>:<クレート>`) ごとにまとめる。プログラムの名前を `internet` に書くと、そのクレートを外から届くものとみなす。報告にフォルダを渡すと、その中で `generated_at` がいちばん新しい報告 (`report` が判定するのと同じもの) を照らす。
 
 | code | 重大度 | 条件 (既定) | 方針の項目 |
 | --- | --- | --- | --- |
@@ -467,12 +471,15 @@ flowchart LR
 | `cve_kev_name` | critical | `kev_names` に書いた部品がホストにあり、その語が、KEV に 7 日以内に載った項目の作った所か製品の名前に含まれる | `kev_names` |
 | `cve_kev_name` | warning | 同じく、載ってから 8〜30 日 (載った日が読めないものも) | `kev_names` |
 | `cve_crs_update` | warning | 入っている CRS より新しい版があり、そのどれかの本文にセキュリティの修正の印 (`GHSA-`、CVE の番号、`security`) がある | |
-| `cve_incomplete`、`cve_source_failed` | warning | 一覧の一部を取れなかった (CISA KEV、FIRST EPSS、OWASP CRS) | |
+| `cve_incomplete`、`cve_source_failed` | warning | 一覧の一部を取れなかった (CISA KEV、FIRST EPSS、OWASP CRS、GitHub の勧告) | |
 | `cve_unsupported_os` | warning | OSV.dev に一覧が無い OS (CentOS Stream など) | |
 | `cve_update_available`、`cve_no_fix` | info | そのほかの CVE | |
 | `cve_acknowledged` | info | 影響がないと確かめた CVE | `acknowledged` |
 | `cve_crs_update` | info | 入っている CRS より新しい版がある | |
 | `cve_go_module` | info | `go_modules` で Go のモジュールとして照らした CVE (critical のものは、ふつうの所見で出す) | `go_modules` |
+| `cve_upstream_advisory` | warning | `ghsa` に書いた、ディストリビューションのパッケージの上流の版に当たる作者の勧告のうち、外から届く部品の重いものと、公開から 24 時間以内のもの | `ghsa`、`internet` |
+| `cve_upstream_advisory` | info | そのほかの、上流の版に当たる作者の勧告 | `ghsa` |
+| `cve_ghsa_not_checked` | info | 版の範囲を読めない勧告、製品の名前が方針に無い勧告、上流の版を読めない部品がある | `ghsa` |
 | `cve_not_checked` | info | 照らせないパッケージがある (snap を含む。`kev_names` で探すものも出す) | |
 
 「重い」は、Ubuntu の優先度が high 以上、RHEL 系の勧告が Important 以上、どちらも無ければ CVSS が 7.0 以上、それも無ければ GHSA の重さが HIGH 以上。CVSS の攻撃元がネットワークでないものは、外から届くとみなさない。カーネルは `internet` に `kernel` と書き、`kernel_subsystems` にある所の CVE だけを数える。
@@ -490,6 +497,8 @@ until = "2027-03-01"
 
 snap は OSV.dev に一覧が無いので照らさない。`kev_names` には、部品 (ソースパッケージか snap の名前) ごとに、CISA KEV の `vendorProject` と `product` の中で探す語を書く。名前で探すだけなので、当たったら版を人が確かめる。30 日より前に載ったものは出さない。`go_modules` には、ディストリビューションが作っていないパッケージのソースパッケージ名と Go のモジュールを書く。版はエポックと改訂を除いた先頭の `数.数.数` で、パッケージの中の版とは違うことがあるので、結果は参考 (info) にとどめる。OWASP CRS のリリースの一覧は 24 時間控える。
 
+`ghsa` には、部品 (ソースパッケージか snap の名前) ごとに、作者が勧告を出す GitHub のリポジトリ (`repo`) と、勧告の中での製品の名前 (`packages`。大文字と小文字は区別しない) を書く。GitHub が確かめた勧告は OSV.dev に入っているので、リポジトリにしか無いものを読む。比べる版は `go_modules` と同じく先頭の `数.数.数`。ディストリビューションが作っていないパッケージと snap で当たったものは、ふつうの CVE と同じ所見になり、日数は勧告の公開から数える。ディストリビューションのパッケージは、修正だけを取り込んでいることがあるので `cve_upstream_advisory` に分け、CVE の番号がある勧告は、ディストリビューションの一覧があればそちらに任せる。番号の無いものは GHSA の番号で出し、`acknowledged` の `cve` にも GHSA の番号を書ける。GitHub に送るのはリポジトリの名前だけで、認証は使わない。一覧は `ghsa.json` に 12 時間控え、取れなければ `cve_source_failed` を出して古い控えで判定する。
+
 ```toml
 [hosts.web1.modules.cve.kev_names]
 certbot = ["certbot"]
@@ -498,9 +507,12 @@ docker-ce = ["docker"]
 [hosts.web1.modules.cve.go_modules]
 docker-ce = "github.com/docker/docker"
 tailscale = "tailscale.com"
+
+[hosts.web1.modules.cve.ghsa]
+docker-ce = { repo = "moby/moby", packages = ["Docker Engine", "docker-ce"] }
 ```
 
-`--cache` のフォルダには、取った一覧 (`kev.json`、`epss.json`、`crs.json`、`osv/`) と `hosts/<ホスト>.json` (前の結果) を置く。
+`--cache` のフォルダには、取った一覧 (`kev.json`、`epss.json`、`crs.json`、`ghsa.json`、`osv/`) と `hosts/<ホスト>.json` (前の結果) を置く。
 
 ## 報告
 
@@ -509,7 +521,7 @@ agent が書く JSON。`schema` は 1 で、違う版は読まない。上限は
 ```json
 {
   "schema": 1,
-  "agent_version": "0.2.0",
+  "agent_version": "0.3.0",
   "hostname": "web1",
   "os": {"id": "rocky", "version_id": "10.1", "pretty_name": "…", "family": "rhel"},
   "generated_at": "2026-12-13T00:00:00Z",
@@ -614,9 +626,13 @@ AI (Claude の定期タスク) が書く JSON。AI は所見の重大度を変�
   "schema": 1,
   "written_at": "2026-12-17T07:00:00Z",
   "summary": "全体の見立て",
+  "verdict": "warning",
   "items": [
-    {"findings": ["<所見の id>"], "priority": "high", "title": "…", "opinion": "…", "recommendation": "…"}
-  ]
+    {"findings": ["<所見の id>"], "priority": "high", "title": "…", "opinion": "…", "recommendation": "…",
+     "cause": "…", "safety": "check", "check": "…"}
+  ],
+  "handover": [{"since": "2026-12-21", "title": "…", "check": "…"}],
+  "handover_results": [{"title": "…", "status": "resolved", "result": "…"}]
 }
 ```
 
@@ -627,7 +643,11 @@ AI (Claude の定期タスク) が書く JSON。AI は所見の重大度を変�
 | 意見が 50 件以下 | 全体を使わない |
 | 意見ごとに、知らない欄が無く、`findings` が 1〜20 個で、どれも今の所見の id、`title` と `opinion` が空でない | その意見を捨てる |
 
-`priority` は `high`、`medium`、`low` で、見る順番を表す (所見の重大度とは別)。文字数は `summary`、`opinion`、`recommendation` が 2000、`title` が 200 までで、制御文字を除く。レポートでは優先度の順に並べ、根拠の所見をホストと code で示す。捨てた意見は、数と最初の理由を書く。
+`priority` は `high`、`medium`、`low` で、見る順番を表す (所見の重大度とは別)。文字数は `summary`、`opinion`、`recommendation` が 2000、`title` が 200 までで、制御文字を除く。`summary`、`opinion`、`recommendation` の改行は段落として残し (30 段落まで、空の段落は捨てる)、`title` の改行は空白にする。レポートでは、結論 (`summary`)、優先して見るものの表、意見ごとの見出し (本文、根拠、推奨) の順に、優先度の順で並べる。根拠の所見はホスト、code、対象で示す。段落は 1 つずつ、Markdown や HTML として働かないようにし、行の頭が箇条書きや番号にならないようにする。捨てた意見は、数と最初の理由を書く。
+
+`verdict` (`safe`、`warning`、`critical`) は AI の全体の判断で、結論の見出しに 🟢 安全、🟡 問題あり、🔴 重大な問題 として出す。すぐ下に、決まった規則での判定 (いちばん悪いホストの状態と、critical と warning の数) を並べる。`cause` (起きたことの原因、300 文字まで)、`safety` (原因が安全か。`safe`、`check`、`danger` を 🟢 安全、🟡 要確認、🔴 危険 として出す)、`check` (追加で確かめること、300 文字まで) は意見ごとに書き、「起きたことと判断」の表 (番号、優先度、起きたこと、原因、判断、追加で確かめること) と意見ごとの見出しに出す。どれも省いてよい。決めた値のほかは形が違うものとして扱う。根拠の所見は、意見ごとに「対象の所見」として出す。
+
+`handover` は次の回に確かめること (申し送り) で、`since` (最初に申し送った日、YYYY-MM-DD)、`title` (200 文字まで)、`check` (どう確かめるか、300 文字まで) を書く。`handover_results` は前の回の申し送りを確かめた結果で、`title`、`status` (`resolved`、`carried`、`worse` を 🟢 済み、🟡 引き続き見る、🔴 悪くなった として出す)、`result` (300 文字まで) を書く。どちらも省いてよく、30 件まで。所見の id は要らない。形が違うものは 1 件ずつ捨て、その数を出す。レポートでは、確認結果を結論の後に「前回の申し送りの確認結果」として、申し送りを見立ての最後に「申し送り (次の回に確かめること)」として、表で出す。前の回の申し送りを読むのは AI で、hell-audit は前の回の JSON を読まない。
 
 ## 古いファイルの片付け (`hell-audit prune`)
 
@@ -714,9 +734,10 @@ AI のための MCP のサーバー。標準入出力で、1 行に 1 つの JSO
 | `helldef_firewall` | ホストのファイアウォール (Ubuntu は ufw、RHEL 系は firewalld) に `helldef_firewall_rules` を足す。書いていない規則は消さない。外しても SSH のポートの規則は残す |
 | `helldef_scanblock` | 決めた相手 (`helldef_scanblock_list`) と、ファイアウォールが止めた送信元 (`helldef_scanblock_learn`、既定は学ばない) を、nftables の `inet hell_scanblock` ですべての向きで遮断する |
 | `helldef_geoblock` | 決めた国 (`helldef_geoblock_countries`、既定は無い) を、RIR の統計から毎週作り直して `inet hell_geoblock` で遮断する。一覧が 20% を超えて減ったら前の一覧のまま |
-| `helldef_portscan` | 閉じたポートを次々に試す相手を、`inet hell_portscan` で 24 時間遮断する |
-| `helldef_webscan` | nginx が Web の探査に印を付け、`hell-defense-webscan-ban.service` が数えて `inet hell_webscan` で遮断する |
-| `helldef_modsecurity` | ModSecurity v3 と OWASP CRS (コントローラに置いたアーカイブを、版と SHA-256 で確かめる)。既定は見るだけ |
+| `helldef_portscan` | 閉じたポートを次々に試す相手を、`inet hell_portscan` で遮断する。1 回目は `helldef_portscan_ban_hours` (既定 24 時間)。繰り返す相手は、`helldef_portscan_repeat_ban_days` (既定 7 日、30 日。最長 30 日) と `helldef_portscan_repeat_forget_days` (既定 30 日) で、webscan と同じように長く止める (`hell-defense-portscan-ban.service`)。/24 ごとの遮断は延ばさない。控えは `/var/lib/hell-defense-portscan/bans.txt` |
+| `helldef_webscan` | nginx が Web の探査に印を付け、`hell-defense-webscan-ban.service` が数えて `inet hell_webscan` で遮断する。1 回目の遮断は `helldef_webscan_ban_seconds` (既定 24 時間)。遮断が明けてから `helldef_webscan_repeat_forget_days` (既定 30 日) のうちにまた届いた相手は、`helldef_webscan_repeat_ban_days` (既定 7 日、30 日。最長 30 日) の順に長く止める。/24 ごとの遮断は延ばさない。控えは `/var/lib/hell-defense-webscan/bans.txt`。`helldef_webscan_ignore_query_prefixes` に書いたパスの先頭では、クエリ (`?` の後ろ) を除いたパスだけに印を付ける (既定は空)。24 時間 (`helldef_webscan_slow_window`) に `probe` の違うパス (クエリは除く) が 3 つの送信元も遮断する (`probe_slow`)。どの印にも当たらない 404 には `notfound` を付ける (`helldef_webscan_notfound`)。`notfound` (10 分)、`notfound_slow`、`bad_slow` (24 時間) は、`helldef_webscan_ban_rules` に書いたものだけを遮断に使い、書かないものと、/24 ごとの `net_slow` は `[webscan watch]` に記録する。`notfound` の遮断は `helldef_webscan_ban_seconds` のままで、延ばさず、/24 ごとの遮断にも数えない。`helldef_webscan_notfound_ignore_prefixes` のパスには `notfound` だけを付けない |
+| `helldef_manual` | 監査サーバー (hell-mon) の画面から、管理者が押したときだけ SSH で命じて、相手を期限つきで遮断し (`inet hell_manual`)、手動の遮断と、webscan と portscan の自動遮断を 1 つずつ外す。鍵 (`helldef_manual_key`) は専用の利用者 `hell-block` に、接続元 (`helldef_manual_from`) と強制コマンドを付けて置き、シェルや転送には使えない。遮断は 1 つのアドレスか /24 (IPv6 は /64) で、期限が要る。上限は `helldef_manual_max` (既定 200 件)、`helldef_manual_max_hours` (既定 168 時間)、`helldef_manual_max_releases` (既定 20 件)。遮断しない相手と特別な範囲は断る。scanblock と geoblock は外さない |
+| `helldef_modsecurity` | ModSecurity v3 と OWASP CRS (コントローラに置いたアーカイブを、版と SHA-256 で確かめる)。既定は見るだけ。`helldef_modsecurity_max_cookies`、`helldef_modsecurity_deny_multipart`、`helldef_modsecurity_deny_json` (既定は使わない) で、検査の負荷が大きい形の要求を、`DetectionOnly` でも本文を読む前に断る。`helldef_modsecurity_json_paths` に書いたパスの JSON と、除外で検査しない要求は断らない |
 | `helldef_backup` | restic で毎日バックアップを取る。保管先とパスワードは Vault などで渡す。安全装置は使わない |
 | `helldef_updates` | パッケージの自動更新を `helldef_updates_times` の時刻に動かす (Ubuntu は unattended-upgrades、RHEL 系は dnf-automatic)。対象は `helldef_updates_scope` (`security` か `all`)。`helldef_updates_reboot_time` を書いたときだけ、再起動が要る更新のあとに再起動する。安全装置は使わない |
 | `helldef_lynis` | lynis の提案を直す。使わないプロトコル、sshd の `LogLevel VERBOSE`、postfix のバナー、cron の設定と `sshd_config` の権限、nginx の TLS の項目。`helldef_lynis_ssh_no_forwarding` を書いたときだけ、SSH のポート転送も禁止する。sshd を変えるときは安全装置を使う |
@@ -756,9 +777,11 @@ flowchart LR
 
 リリースは次の順に行う。どれかが欠ければリリースしない。
 
-1. `Cargo.toml` の版を上げ、`changelog.md` を書く
+1. `develop` で `Cargo.toml` の版を上げ、`changelog.md` を書く
 2. `docs/audits/TEMPLATE.md` から `docs/audits/vX.Y.Z.md` を作り、コードのセキュリティの見直しを行って記録する
 3. `tools/self-audit.sh --release vX.Y.Z` が合格することを確かめる
-4. 署名したタグを付ける
+4. `develop` を `main` へ、マージコミットでマージする
+5. `main` で 3 をもう一度確かめ、署名したタグを付ける
+6. 公開用の中身を作って点検し、公開のリポジトリの `main` に入れる
 
 3 は、記録が無いか、終わっていない項目があるか、見直したあとに `docs/` と `changelog.md` のほかが変わっていれば失敗する。

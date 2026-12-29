@@ -190,10 +190,10 @@ is "上限でも、同じ相手の期限は変えられる" "$(get "$(block 11.2
 
 # --- 起動し直しても残り、表が消えたら戻る
 systemctl restart hell-defense-manual.service
-is "起動し直しても残る" "$(hell-defense-manual list | grep -c '^遮断')" 4
+is "起動し直しても残る" "$(/usr/local/sbin/hell-defense-manual list | grep -c '^遮断')" 4
 nft list set inet hell_manual ban4 | grep -q 11.23.0.4 || fail "表に無い"
-hell-defense-manual clear >/dev/null
-is "サーバーで全部消せる" "$(hell-defense-manual list | wc -l)" 0
+/usr/local/sbin/hell-defense-manual clear >/dev/null
+is "サーバーで全部消せる" "$(/usr/local/sbin/hell-defense-manual list | wc -l)" 0
 nft list set inet hell_manual ban4 | grep -q 11.23 && fail "表に残った"
 
 fi
@@ -222,7 +222,7 @@ is "また入れられた直後" "$(in_from $BAD)" no
 sleep 17
 is "入れ直されても外れる" "$(in_from $BAD)" yes
 systemctl restart hell-defense-manual.service
-is "起動し直しても、外した相手を覚えている" "$(hell-defense-manual list | grep -c '^自動遮断から外した')" 1
+is "起動し直しても、外した相手を覚えている" "$(/usr/local/sbin/hell-defense-manual list | grep -c '^自動遮断から外した')" 1
 is "遮断していない相手" "$(get "$(release 11.24.0.1)" result)" not_found
 nft add element inet webscan ban4n "{ 11.22.33.0/24 timeout 1h }"
 is "/24 で止まっていると知らせる" "$(get "$(release $BAD)" covered)" webscan
@@ -230,7 +230,7 @@ is "/24 の自動遮断の解除" "$(get "$(release 11.22.33.0/24)" result)" rel
 nft list set inet webscan ban4n | grep -q 11.22.33 && fail "/24 が残った"
 is "同時に外せる数の上限" "$(code "$(release $BAD2)")" full
 is "解除の期限の上限" "$(code "$(release $BAD2 86401)")" bad
-is "手動で遮断すると、外した相手から消える" "$(block $BAD >/dev/null; hell-defense-manual list | grep -c '^自動遮断から外した' || true)" 0
+is "手動で遮断すると、外した相手から消える" "$(block $BAD >/dev/null; /usr/local/sbin/hell-defense-manual list | grep -c '^自動遮断から外した' || true)" 0
 unblock $BAD >/dev/null
 fi
 
@@ -316,7 +316,7 @@ echo "ok: ほかの利用者は窓口につなげない"
 # 回数の上限は、鍵の側だけ。サーバーにいる人は止めない
 for _ in $(seq 32); do runuser -u hell-block -- env SSH_CONNECTION="$MON 1 $SERVER 22" /usr/local/sbin/hell-defense-manual gate <<<'{}' >"$work/last"; done
 is "1 分の回数の上限" "$(code "$(cat "$work/last")")" busy
-hell-defense-manual list >/dev/null || fail "上限のあいだ、サーバーで使えない"
+/usr/local/sbin/hell-defense-manual list >/dev/null || fail "上限のあいだ、サーバーで使えない"
 
 fi
 

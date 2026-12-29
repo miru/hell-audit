@@ -191,7 +191,7 @@ On the audited server, collect facts as root.
 
 ```bash
 sudo install -d -m 0700 /var/lib/hell-audit
-sudo hell-audit-agent collect --output /var/lib/hell-audit/report.json
+sudo /usr/local/bin/hell-audit-agent collect --output /var/lib/hell-audit/report.json
 ```
 
 Move the report to the audit server and evaluate it. `--host` is the name you chose on the auditing side.

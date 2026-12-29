@@ -1,11 +1,12 @@
 //! 監査サーバーの側の流れ: 報告と履歴と方針から、所見をまとめて出す。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use time::{Duration, OffsetDateTime};
 
 use crate::finding::{Finding, Severity};
-use crate::module::{CorrelateInput, EvalInput, Facts, ModuleSet};
+use crate::module::{CorrelateInput, EvalInput, Facts, ModuleError, ModuleSet};
 use crate::policy::Policy;
 use crate::report::{ModuleReport, Outcome, Report};
 
@@ -131,14 +132,14 @@ pub fn evaluate(
             })
             .collect();
         let result = if current.version == module.manifest().version {
-            module
-                .evaluate(&EvalInput {
+            guarded(|| {
+                module.evaluate(&EvalInput {
                     facts,
                     history: &past,
                     policy: &policy.module(host, id),
                     now,
                 })
-                .map_err(|e| e.to_string())
+            })
         } else {
             Err(format!(
                 "モジュールの版が違う (報告 {}、監査サーバー {})",
@@ -169,7 +170,7 @@ pub fn evaluate(
         modules,
     };
     for correlation in modules.correlations() {
-        match correlation.evaluate(&input) {
+        match guarded(|| correlation.evaluate(&input)) {
             Ok(list) => findings.extend(list.into_iter().map(|f| f.assigned(host, CORRELATE))),
             Err(e) => findings.push(
                 Finding::new(
@@ -188,6 +189,17 @@ pub fn evaluate(
             .cmp(&(a.severity, &b.module, &b.code, &b.subject))
     });
     limit(host, findings)
+}
+
+/// 判定する。報告は乗っ取られたサーバーからも来るので、判定の中の不具合を突かれても、
+/// 残りのモジュールとほかのサーバーの監査を続ける
+fn guarded(
+    evaluate: impl FnOnce() -> Result<Vec<Finding>, ModuleError>,
+) -> Result<Vec<Finding>, String> {
+    match catch_unwind(AssertUnwindSafe(evaluate)) {
+        Ok(result) => result.map_err(|e| e.to_string()),
+        Err(_) => Err("モジュールの内部エラー".into()),
+    }
 }
 
 /// 1 台が大量の所見を出して、ほかのサーバーの結果を埋もれさせるのを防ぐ。

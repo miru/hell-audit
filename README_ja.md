@@ -184,7 +184,7 @@ cargo build --release --locked
 
 ```bash
 sudo install -d -m 0700 /var/lib/hell-audit
-sudo hell-audit-agent collect --output /var/lib/hell-audit/report.json
+sudo /usr/local/bin/hell-audit-agent collect --output /var/lib/hell-audit/report.json
 ```
 
 報告を監査サーバーに移して判定する。`--host` には、監査する側で決めた名前を書く。

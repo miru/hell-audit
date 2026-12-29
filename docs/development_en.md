@@ -118,20 +118,34 @@ AI agents do not edit the specification directly (D15). They write where to put 
 
 Diagrams are written in Mermaid inside the Markdown. Each diagram says one thing, and above it one sentence says what the diagram shows. Do not write real addresses, host names or user names (use examples such as `web1`).
 
+## Branches
+
+There are two branches. `main` holds what has been released and is never changed directly. Work on a branch cut from `develop` and open a pull request against `develop`. At release time, `develop` is merged into `main`. Only released versions from `main` are installed on servers.
+
+Work in progress (`develop` and the pull requests against it) lives in a development repository that is not public. The public repository has only `main`, and each release adds the contents of that version to it as one commit. Changes sent to the public repository are taken into `develop` and appear in the public repository with the next release.
+
 ## Release
+
+Prepare the version and the record on `develop`, merge into `main`, then tag and publish.
 
 ```mermaid
 flowchart TD
-  A["Raise the version<br>in Cargo.toml<br>write changelog.md"] --> B["Create docs/audits/vX.Y.Z.md<br>from TEMPLATE.md<br>review the code and record it"]
+  A["On develop, raise the<br>version in Cargo.toml<br>write changelog.md"] --> B["Create docs/audits/vX.Y.Z.md<br>from TEMPLATE.md<br>review the code and record it"]
   B --> C["tools/self-audit.sh<br>--release vX.Y.Z"]
-  C -- pass --> D["Signed tag"]
   C -- fail --> B
+  C -- pass --> D["Merge develop into main<br>with a merge commit"]
+  D --> E["On main, pass<br>self-audit.sh --release<br>again, then signed tag"]
+  E --> F["Build and check the public contents<br>add them to main in<br>the public repository"]
 ```
+
+Merge `develop` into `main` with a merge commit. With a squash or rebase merge, the reviewed commit named in the self-audit record is not in the history of `main`, and `--release` fails.
+
+Before anything goes to the public repository, check that it contains no values that must stay private (such as names or addresses of real servers). The public repository does not have the history in between, so run `--release` on `main` in the development repository.
 
 `tools/self-audit.sh --release vX.Y.Z` fails if there is no self-audit record, if any item is unfinished, or if anything other than `docs/` and `changelog.md` changed after the review. If any of these is missing, there is no release. The items checked are in [docs/audits/TEMPLATE.md](audits/TEMPLATE.md).
 
 ## Commits and PRs
 
 - Sign commits
-- Do not stack PRs; open every PR against `main`
+- Do not stack PRs; open every PR against `develop`. The only PR against `main` is the one from `develop` at release time
 - Under D30, update the README in both Japanese (`README_ja.md`) and English (`README.md`)

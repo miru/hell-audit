@@ -47,10 +47,22 @@
     daemon_reload: true
   when: helldef_manual_removed is changed and not ansible_check_mode
 
+# ログインが終わっても、systemd の利用者ごとの管理役が 10 秒ほど残る。残っていると userdel が断る (Ubuntu 26.04 と Rocky Linux 9 の VM で確認)
+- name: 利用者のログインを終わらせる
+  ansible.builtin.command:
+    argv: [loginctl, terminate-user, hell-block]
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
 - name: 利用者を消す
   ansible.builtin.user:
     name: hell-block
     state: absent
+  register: helldef_manual_user
+  until: helldef_manual_user is succeeded
+  retries: 15
+  delay: 1
 
 - name: グループを消す
   ansible.builtin.group:

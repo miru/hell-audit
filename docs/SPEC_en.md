@@ -1,6 +1,6 @@
 # hell-audit specification
 
-Describes the implementation of version 0.2.0. [日本語](SPEC_ja.md)
+Describes the implementation of version 0.3.0. [日本語](SPEC_ja.md)
 
 The guides to using hell-audit and to how it works start at the [document map](README.md). This specification is the authority for finding codes, severities and policy keys.
 
@@ -13,7 +13,7 @@ The guides to using hell-audit and to how it works start at the [document map](R
 | `contrib/<id>` | External modules, made by third parties. For now only the sample `example-service`, which is not built in | both |
 | `crates/agent` | `hell-audit-agent`, which collects facts and writes a report | audited server (Linux) |
 | `crates/hell-audit` | `hell-audit`, which evaluates reports and provides the report, notifications and an MCP server for AI | audit server (macOS, Linux) |
-| `crates/cve` | Checks package and crate versions against OSV.dev, CISA KEV, FIRST EPSS and OWASP CRS | audit server |
+| `crates/cve` | Checks package and crate versions against OSV.dev, CISA KEV, FIRST EPSS, GitHub advisories for the components in the policy, and OWASP CRS | audit server |
 
 ```mermaid
 flowchart LR
@@ -278,15 +278,17 @@ Uses `dpkg --verify` and `/var/lib/dpkg/info/*.list` on Ubuntu, `rpm -Va` and `r
 | code | Severity | Condition (default) | Policy key |
 | --- | --- | --- | --- |
 | `package_file_modified` | warning | more files differ from their package (info if already there) | |
-| `unowned_system_file` | warning | more files that belong to no package in `/usr/bin`, `/usr/sbin`, and the systemd, PAM, udev and polkit directories (info if already there) | |
+| `unowned_system_file` | warning | more files that belong to no package in `/usr/bin`, `/usr/sbin`, and the systemd, PAM, udev and polkit directories (info if already there) | `expected_unowned` |
 | `package_file_missing` | info | more package files are gone | |
 | `config_file_modified` | info | more configuration files were changed | |
+
+`expected_unowned` lists the paths of files confirmed not to need a package (empty by default). Only exact full paths are left out of the judgement. They stay in the facts and in the trend of the count (`unowned_files`).
 
 The comparison uses records on the server itself, so someone with root can defeat it. No findings does not prove that nothing was tampered with.
 
 #### configs
 
-Keeps the SHA-256 of fixed configuration files. Their contents are not sent. Needs root. Watched: `/etc/sudoers` and `/etc/sudoers.d/`, `/etc/ssh/sshd_config` and `sshd_config.d/`, `/etc/crontab` and `/etc/cron.d/`, `.service` and `.timer` files in `/etc/systemd/system/`, `/etc/systemd/network/`, `/etc/docker/daemon.json`, `nginx.conf`, `conf.d/` and `sites-available/` in `/etc/nginx/`, `/usr/local/sbin/`, `/etc/audit/auditd.conf` and `rules.d/`, `/etc/default/grub.d/`, and `/etc/letsencrypt/renewal/*.conf` (without the `ari_retry_after` lines that certbot rewrites). Debian-like systems add `/var/spool/cron/crontabs/`, `/etc/ufw/user.rules` and `user6.rules`, `/etc/nftables.conf`, `/etc/netplan/*.yaml`, `/etc/apt/apt.conf.d/`, `sources.list` and `sources.list.d/`. RHEL-like systems add `/var/spool/cron/`, `/etc/sysconfig/nftables.conf`, `/etc/firewalld/firewalld.conf` and `zones/*.xml`, `/etc/yum.repos.d/*.repo`, `/etc/dnf/dnf.conf` and `automatic.conf`. Only files directly in a folder are read. In a folder, a link to `/dev/null` (such as a unit masked with `systemctl mask`) counts as an empty file. Changing what is watched bumps the module version.
+Keeps the SHA-256 of fixed configuration files. Their contents are not sent. Needs root. Watched: `/etc/sudoers` and `/etc/sudoers.d/`, `/etc/ssh/sshd_config` and `sshd_config.d/`, `/etc/crontab` and `/etc/cron.d/`, `.service`, `.socket` and `.timer` files in `/etc/systemd/system/`, `/etc/systemd/network/`, `/etc/docker/daemon.json`, `nginx.conf`, `conf.d/` and `sites-available/` in `/etc/nginx/`, `/usr/local/sbin/`, `/etc/audit/auditd.conf` and `rules.d/`, `/etc/default/grub.d/`, `/etc/hell-defense/` and `/etc/hell-defense/modsecurity/` from the defense roles (not the CRS rules themselves), `/home/hell-block/.ssh/authorized_keys`, and `/etc/letsencrypt/renewal/*.conf` (without the `ari_retry_after` lines that certbot rewrites). Debian-like systems add `/var/spool/cron/crontabs/`, `/etc/ufw/user.rules` and `user6.rules`, `/etc/nftables.conf`, `/etc/netplan/*.yaml`, `/etc/apt/apt.conf.d/`, `sources.list` and `sources.list.d/`. RHEL-like systems add `/var/spool/cron/`, `/etc/sysconfig/nftables.conf`, `/etc/firewalld/firewalld.conf` and `zones/*.xml`, `/etc/yum.repos.d/*.repo`, `/etc/dnf/dnf.conf` and `automatic.conf`. Only files directly in a folder are read. In a folder, a link to `/dev/null` (such as a unit masked with `systemctl mask`) counts as an empty file. Changing what is watched bumps the module version.
 
 | code | Severity | Condition (default) | Policy key |
 | --- | --- | --- | --- |
@@ -376,7 +378,7 @@ Covers ModSecurity v3 in nginx. Reads `nginx -T`, `date +%z` and the last 24 hou
 
 #### webscan
 
-Reads the last 24 hours of the nginx marks written by the webscan defence role (`_SYSTEMD_UNIT=nginx.service`, `SYSLOG_IDENTIFIER=webscan`) and the journal of the ban service `hell-defense-webscan-ban.service`. Needs root. Not used when `/etc/nginx/conf.d/hell-defense-webscan.conf` is absent. Attackers control the request URI, so only the mark, counts and source addresses are kept. blocks counts the addresses currently banned.
+Reads the last 24 hours of the nginx marks written by the webscan defence role (`_SYSTEMD_UNIT=nginx.service`, `SYSLOG_IDENTIFIER=webscan`) and the journal of the ban service `hell-defense-webscan-ban.service`. Needs root. Writing a unit file in the role variable `hellaudit_webscan_unit` puts a link at `/etc/hell-audit/webscan/ban.service`, and the journal of that unit (with the same log format) is read instead of the defence role's service. The module fails when the link does not point to an existing `.service`. Not used when both the link and `/etc/nginx/conf.d/hell-defense-webscan.conf` are absent. Attackers control the request URI, so only the mark, counts and source addresses are kept. blocks counts the addresses currently banned.
 
 | code | Severity | Condition |
 | --- | --- | --- |
@@ -384,6 +386,8 @@ Reads the last 24 hours of the nginx marks written by the webscan defence role (
 | `webscan_log_unreadable` | warning | some mark lines have an unreadable source, status code or port |
 | `webscan_unknown_marks` | warning | requests carry a mark the ban service does not know (they may be dropped uncounted) |
 | `webscan_bans` | info | there are marked requests or new bans |
+| `webscan_watched` | info | a source reached a rule that is not used for blocking (`[webscan watch]`) |
+| `webscan_persistent` | info | a marked source that is neither blocked nor allowed keeps coming since the previous report |
 
 #### docker
 
@@ -435,7 +439,7 @@ Runs `lynis audit system`. Needs root. Skipped when lynis is not installed.
 
 #### aide
 
-Runs only when the role sets `hellaudit_aide: true`. Reports the differences found by `aide --check` against the baseline. Needs root. The module fails if the report's format, counts or exit status do not agree. It lists up to 500 paths or 64 KB of them per kind; a hash of the whole list reveals changes among the rest.
+Runs only when the role sets `hellaudit_aide: true` or `hellaudit_aide_existing` (`config`, `database`, `accepted`). The latter only reads the AIDE configuration, baseline and acceptance record that another tool uses, and changes none of them. The two cannot be used together. Reports the differences found by `aide --check` against the baseline. Needs root. The module fails if the report's format, counts or exit status do not agree. It lists up to 500 paths or 64 KB of them per kind; a hash of the whole list reveals changes among the rest.
 
 | code | Severity | Condition |
 | --- | --- | --- |
@@ -450,13 +454,13 @@ Runs only when the role sets `hellaudit_aide: true`. Reports the differences fou
 ```mermaid
 flowchart LR
   R["report<br>packages and cargo facts"] --> J["hell-audit cve"]
-  X["OSV.dev<br>CISA KEV<br>FIRST EPSS<br>OWASP CRS"] --> J
+  X["OSV.dev<br>CISA KEV<br>FIRST EPSS<br>OWASP CRS<br>GitHub advisories"] --> J
   P["policy<br>[modules.cve]"] --> J
   J --> F[findings]
   J --> K["cache (--cache)"]
 ```
 
-Runs on the audit server and checks the versions from `packages` and `cargo` against OSV.dev, CISA KEV and FIRST EPSS. When the ModSecurity audit log names an OWASP CRS version, it also looks for newer CRS releases on GitHub. Its policy goes in `[modules.cve]`. Findings are grouped by component (source package or `<program>:<crate>`). Listing a program name in `internet` treats its crates as reachable. Given a folder, `cve` checks the report in it with the newest `generated_at` (the one `report` judges).
+Runs on the audit server and checks the versions from `packages` and `cargo` against OSV.dev, CISA KEV, FIRST EPSS and the GitHub advisories for the components in the policy. When the ModSecurity audit log names an OWASP CRS version, it also looks for newer CRS releases on GitHub. Its policy goes in `[modules.cve]`. Findings are grouped by component (source package or `<program>:<crate>`). Listing a program name in `internet` treats its crates as reachable. Given a folder, `cve` checks the report in it with the newest `generated_at` (the one `report` judges).
 
 | code | Severity | Condition (default) | Policy key |
 | --- | --- | --- | --- |
@@ -467,12 +471,15 @@ Runs on the audit server and checks the versions from `packages` and `cargo` aga
 | `cve_kev_name` | critical | a component listed in `kev_names` is on the host, and one of its words appears in the vendor or product of a KEV entry added within 7 days | `kev_names` |
 | `cve_kev_name` | warning | the same, added 8 to 30 days ago (or with an unreadable date) | `kev_names` |
 | `cve_crs_update` | warning | a newer CRS release exists and one of them mentions a security fix (`GHSA-`, a CVE number or `security`) | |
-| `cve_incomplete`, `cve_source_failed` | warning | part of the lists could not be fetched (CISA KEV, FIRST EPSS, OWASP CRS) | |
+| `cve_incomplete`, `cve_source_failed` | warning | part of the lists could not be fetched (CISA KEV, FIRST EPSS, OWASP CRS, GitHub advisories) | |
 | `cve_unsupported_os` | warning | OSV.dev has no list for the OS (CentOS Stream and others) | |
 | `cve_update_available`, `cve_no_fix` | info | all other CVEs | |
 | `cve_acknowledged` | info | CVEs confirmed to have no effect | `acknowledged` |
 | `cve_crs_update` | info | a newer CRS release exists | |
 | `cve_go_module` | info | CVEs found by checking a package as a Go module from `go_modules` (critical ones get the usual findings) | `go_modules` |
+| `cve_upstream_advisory` | warning | advisories from the authors in `ghsa` that match the upstream version of a distribution package: serious ones in a reachable component, and ones published within the last 24 hours | `ghsa`, `internet` |
+| `cve_upstream_advisory` | info | other advisories from the authors that match the upstream version | `ghsa` |
+| `cve_ghsa_not_checked` | info | an advisory has a version range that cannot be read or a product name missing from the policy, or the upstream version of a component cannot be read | `ghsa` |
 | `cve_not_checked` | info | some packages cannot be checked (snaps included, also those searched with `kev_names`) | |
 
 "Severe" means an Ubuntu priority of high or above, a RHEL family advisory of Important or above, or, when neither exists, a CVSS score of 7.0 or more, or failing that a GHSA severity of HIGH or above. A CVE whose CVSS attack vector is not the network does not count as reachable. For the kernel, write `kernel` in `internet`; only CVEs in the areas listed in `kernel_subsystems` count.
@@ -490,6 +497,8 @@ until = "2027-03-01"
 
 Snaps are not checked, because OSV.dev has no list for them. `kev_names` maps a component (source package or snap name) to words looked for in the `vendorProject` and `product` of CISA KEV entries. This is a name match only, so a person has to check the version. Entries added more than 30 days ago are not shown. `go_modules` maps a source package not built by the distribution to a Go module. Its version is the leading `number.number.number` without epoch and revision, which may differ from what the package contains, so the result is only a hint (info). The CRS release list is cached for 24 hours.
 
+`ghsa` maps a component (source package or snap name) to the GitHub repository where its authors publish advisories (`repo`) and the product names used in them (`packages`, case-insensitive). Advisories reviewed by GitHub are already in OSV.dev, so this reads the ones that exist only in the repository. As with `go_modules`, the version compared is the leading `number.number.number`. Matches on snaps and on packages not built by the distribution become the usual CVE findings, with days counted from the publication of the advisory. Distribution packages may carry only the fix, so their matches go to `cve_upstream_advisory`; an advisory with a CVE number is left to the distribution's list when there is one. An advisory without a CVE number appears under its GHSA number, which can also be written in `cve` of `acknowledged`. Only the repository name is sent to GitHub, without authentication. The list is cached in `ghsa.json` for 12 hours; when it cannot be fetched, `cve_source_failed` is raised and the old copy is used.
+
 ```toml
 [hosts.web1.modules.cve.kev_names]
 certbot = ["certbot"]
@@ -498,9 +507,12 @@ docker-ce = ["docker"]
 [hosts.web1.modules.cve.go_modules]
 docker-ce = "github.com/docker/docker"
 tailscale = "tailscale.com"
+
+[hosts.web1.modules.cve.ghsa]
+docker-ce = { repo = "moby/moby", packages = ["Docker Engine", "docker-ce"] }
 ```
 
-The `--cache` directory holds the downloaded lists (`kev.json`, `epss.json`, `crs.json`, `osv/`) and `hosts/<host>.json`, the previous result.
+The `--cache` directory holds the downloaded lists (`kev.json`, `epss.json`, `crs.json`, `ghsa.json`, `osv/`) and `hosts/<host>.json`, the previous result.
 
 ## Report
 
@@ -509,7 +521,7 @@ JSON written by the agent. `schema` is 1; other values are refused. The limit is
 ```json
 {
   "schema": 1,
-  "agent_version": "0.2.0",
+  "agent_version": "0.3.0",
   "hostname": "web1",
   "os": {"id": "rocky", "version_id": "10.1", "pretty_name": "…", "family": "rhel"},
   "generated_at": "2026-12-13T00:00:00Z",
@@ -614,9 +626,13 @@ JSON written by the AI (a Claude scheduled task). The AI cannot change the sever
   "schema": 1,
   "written_at": "2026-12-17T07:00:00Z",
   "summary": "Overall view",
+  "verdict": "warning",
   "items": [
-    {"findings": ["<finding id>"], "priority": "high", "title": "…", "opinion": "…", "recommendation": "…"}
-  ]
+    {"findings": ["<finding id>"], "priority": "high", "title": "…", "opinion": "…", "recommendation": "…",
+     "cause": "…", "safety": "check", "check": "…"}
+  ],
+  "handover": [{"since": "2026-12-21", "title": "…", "check": "…"}],
+  "handover_results": [{"title": "…", "status": "resolved", "result": "…"}]
 }
 ```
 
@@ -627,7 +643,11 @@ JSON written by the AI (a Claude scheduled task). The AI cannot change the sever
 | At most 50 items | The whole file is not used |
 | Per item: no unknown fields, 1 to 20 `findings`, each a current finding id, non-empty `title` and `opinion` | The item is dropped |
 
-`priority` is `high`, `medium` or `low` and gives the reading order (separate from severity). `summary`, `opinion` and `recommendation` are cut at 2000 characters and `title` at 200, with control characters removed. The report lists items by priority and shows the findings they rest on by host and code. Dropped items are reported with their count and the first reason.
+`priority` is `high`, `medium` or `low` and gives the reading order (separate from severity). `summary`, `opinion` and `recommendation` are cut at 2000 characters and `title` at 200, with control characters removed. Line breaks in `summary`, `opinion` and `recommendation` stay as paragraphs (up to 30; empty ones are dropped), and those in `title` become spaces. The report shows the conclusion (`summary`), a table of what to look at first, and a heading per item (text, findings it rests on, recommendation), in order of priority. Findings are shown by host, code and subject. Each paragraph is kept from working as Markdown or HTML, and the start of a line from becoming a list or a number. Dropped items are reported with their count and the first reason.
+
+`verdict` (`safe`, `warning`, `critical`) is the AI's overall judgement, shown in the heading of the conclusion as 🟢 safe, 🟡 problems or 🔴 serious problems (in Japanese). The result of the fixed rules (the state of the worst host, and the numbers of critical and warning) is shown right below it. Each item may have `cause` (why it happened, up to 300 characters), `safety` (whether the cause is safe: `safe`, `check` or `danger`, shown as 🟢, 🟡 or 🔴) and `check` (what else to check, up to 300 characters). They appear in the table of what happened and how it was judged (number, priority, what happened, cause, judgement, what else to check) and under the heading of each item. All of them may be left out. Any other value counts as a wrong form. The findings an item rests on are listed under it.
+
+`handover` lists what to check next time: `since` (the day it was first handed over, YYYY-MM-DD), `title` (up to 200 characters) and `check` (how to check it, up to 300 characters). `handover_results` gives the results for what the previous run handed over: `title`, `status` (`resolved`, `carried` or `worse`, shown as 🟢, 🟡 or 🔴) and `result` (up to 300 characters). Both may be left out and hold up to 30 entries. They need no finding id. Entries of the wrong form are dropped one by one, and their number is shown. The report shows the results in a table after the conclusion and the handover in a table at the end of the notes. The AI reads the previous handover; hell-audit does not read the previous JSON.
 
 ## Removing old files (`hell-audit prune`)
 
@@ -714,9 +734,10 @@ Addresses that are never blocked go in `/etc/hell-defense/allow.txt` (`helldef_a
 | `helldef_firewall` | adds `helldef_firewall_rules` to the host firewall (ufw on Ubuntu, firewalld on RHEL family). Rules not listed are left alone. Removing keeps the SSH port rule |
 | `helldef_scanblock` | blocks the listed addresses (`helldef_scanblock_list`) and the sources the firewall dropped (`helldef_scanblock_learn`, off by default) in every direction, in the nftables table `inet hell_scanblock` |
 | `helldef_geoblock` | blocks the listed countries (`helldef_geoblock_countries`, no default), rebuilt weekly from RIR statistics, in `inet hell_geoblock`. A list that shrinks by more than 20% is rejected and the previous list kept |
-| `helldef_portscan` | blocks sources that probe closed ports for 24 hours in `inet hell_portscan` |
-| `helldef_webscan` | nginx marks web probing and `hell-defense-webscan-ban.service` counts the marks and blocks in `inet hell_webscan` |
-| `helldef_modsecurity` | ModSecurity v3 and the OWASP CRS (from an archive on the controller, checked by version and SHA-256). Detection only by default |
+| `helldef_portscan` | blocks sources that probe closed ports in `inet hell_portscan`. The first block lasts `helldef_portscan_ban_hours` (24 by default). Sources that come back are blocked for longer in the same way as webscan, with `helldef_portscan_repeat_ban_days` (7 and 30 days by default, at most 30) and `helldef_portscan_repeat_forget_days` (30 by default), by `hell-defense-portscan-ban.service`. Blocks of a whole /24 are not extended. The record is `/var/lib/hell-defense-portscan/bans.txt` |
+| `helldef_webscan` | nginx marks web probing and `hell-defense-webscan-ban.service` counts the marks and blocks in `inet hell_webscan`. The first block lasts `helldef_webscan_ban_seconds` (24 hours by default). Sources that come back within `helldef_webscan_repeat_forget_days` (30 by default) after a block ends are blocked for longer, in the order of `helldef_webscan_repeat_ban_days` (7 and 30 days by default, at most 30). Blocks of a whole /24 are not extended. The record is `/var/lib/hell-defense-webscan/bans.txt`. Under the path prefixes in `helldef_webscan_ignore_query_prefixes`, only the path without the query (after `?`) is marked (empty by default). A source with 3 different `probe` paths (without the query) in 24 hours (`helldef_webscan_slow_window`) is also blocked (`probe_slow`). A 404 that matches no other mark gets `notfound` (`helldef_webscan_notfound`). Of `notfound` (10 minutes), `notfound_slow` and `bad_slow` (24 hours), only those listed in `helldef_webscan_ban_rules` block; the others, and `net_slow` for a whole /24, are logged as `[webscan watch]`. A `notfound` block stays at `helldef_webscan_ban_seconds`, is not extended, and does not count towards /24 blocks. Paths under `helldef_webscan_notfound_ignore_prefixes` never get `notfound`, but can still get the other marks |
+| `helldef_manual` | lets an administrator, only by pressing a button on the audit server (hell-mon), use SSH to block a source for a limited time (`inet hell_manual`), and to lift one manual block or one automatic block by webscan or portscan at a time. The key (`helldef_manual_key`) belongs to a dedicated user `hell-block`, with allowed source addresses (`helldef_manual_from`) and a forced command, and gives no shell or forwarding. A block covers one address or a /24 (a /64 for IPv6) and needs an end time. The limits are `helldef_manual_max` (200 blocks by default), `helldef_manual_max_hours` (168 hours) and `helldef_manual_max_releases` (20). Sources that must not be blocked and special ranges are refused. It does not lift scanblock or geoblock |
+| `helldef_modsecurity` | ModSecurity v3 and the OWASP CRS (from an archive on the controller, checked by version and SHA-256). Detection only by default. `helldef_modsecurity_max_cookies`, `helldef_modsecurity_deny_multipart` and `helldef_modsecurity_deny_json` (off by default) refuse requests that are expensive to inspect before their body is read, even with `DetectionOnly`. JSON for the paths in `helldef_modsecurity_json_paths` and requests excluded from inspection are not refused |
 | `helldef_backup` | a daily restic backup. Pass the repository and password through Vault or similar. No undo timer |
 | `helldef_updates` | runs automatic package updates at `helldef_updates_times` (unattended-upgrades on Ubuntu, dnf-automatic on RHEL-family systems). `helldef_updates_scope` selects `security` or `all`. Reboots after updates that need it only when `helldef_updates_reboot_time` is set. No undo timer |
 | `helldef_lynis` | fixes Lynis suggestions: unused protocols, `LogLevel VERBOSE` for sshd, the postfix banner, permissions of the cron configuration and `sshd_config`, and TLS settings for nginx. Forbids SSH port forwarding only when `helldef_lynis_ssh_no_forwarding` is set. Uses the undo timer when it changes sshd |
@@ -756,9 +777,11 @@ flowchart LR
 
 Release in this order. If any step is missing, do not release.
 
-1. Raise the version in `Cargo.toml` and write `changelog.md`
+1. On `develop`, raise the version in `Cargo.toml` and write `changelog.md`
 2. Copy `docs/audits/TEMPLATE.md` to `docs/audits/vX.Y.Z.md`, review the security of the code and record the result
 3. Confirm that `tools/self-audit.sh --release vX.Y.Z` passes
-4. Create a signed tag
+4. Merge `develop` into `main` with a merge commit
+5. Confirm step 3 again on `main` and create a signed tag
+6. Build and check the public contents and add them to `main` in the public repository
 
 Step 3 fails when the record is missing, has unfinished items, or when anything other than `docs/` and `changelog.md` changed after the review.

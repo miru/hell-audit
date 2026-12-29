@@ -158,7 +158,7 @@ helldef_manual_from: [100.64.0.1]                                  # その鍵�
 - 遮断は表 `inet hell_manual` に入り、入ってくる向きに始まった通信だけを止める。期限は nftables が数えるので、窓口や hell-mon が止まっていても外れる。サーバーを再起動すると、残りの時間で入れ直す
 - 自動遮断から外した相手は、決めた長さのあいだ、また自動で遮断されても 15 秒ごとに外し続ける。そのあいだ、その相手の攻撃は自動では止まらない。窓口を止めれば、自動遮断は元の動きに戻る
 - 遮断と解除は、サーバーのログ (`journalctl -u hell-defense-manual`) にも残る。止めた通信は、接頭辞 `[nft manual in] ` でカーネルのログに出る (1 分に 20 件まで)
-- サーバーの上では、`sudo hell-defense-manual list` で一覧、`unblock <相手>`、`release <相手>`、`clear` (手動の遮断を全部外す) が使える
+- サーバーの上では、`sudo /usr/local/sbin/hell-defense-manual list` で一覧、`unblock <相手>`、`release <相手>`、`clear` (手動の遮断を全部外す) が使える
 - `absent` にすると、手動の遮断は全部外れ、鍵、利用者、窓口が消える
 - sshd が `AllowUsers` か `AllowGroups` を使っているなら、先に `hell-block` を足す。足していなければ、role は何も変えずに止まる
 

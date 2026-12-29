@@ -44,7 +44,7 @@ flowchart LR
 | --- | --- |
 | [Architecture](architecture_en.md) | How the crates are split, the module flow, reports, evaluation, CVE, trust boundaries |
 | [Module development standard](module-dev_en.md) | The rules for having an AI write a third-party module, and for building it in |
-| [Developer guide](development_en.md) | How to test, adding a module, editing the documents, releases |
+| [Developer guide](development_en.md) | How to test, adding a module, editing the documents, branches, releases |
 | [Self-audit records](audits/) | Code reviews before each release (Japanese) |
 
 ## Handover for AI agents

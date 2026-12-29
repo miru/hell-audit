@@ -4,10 +4,12 @@
 
     hell-defense-manual serve --max 200 --max-hours 168 --max-releases 20   # 窓口のサービス (systemd が動かす)
     hell-defense-manual gate                              # SSH の鍵の強制コマンド。標準入力の 1 行を窓口に渡す
-    sudo hell-defense-manual list                         # サーバーで人が使う: 一覧
-    sudo hell-defense-manual unblock <アドレスか範囲>     #   手動の遮断を 1 つ解除する
-    sudo hell-defense-manual release <アドレスか範囲>     #   自動遮断を 1 つ解除する (24 時間は入れ直させない)
-    sudo hell-defense-manual clear                        #   手動の遮断と、入れ直させない相手を、全部消す
+    sudo /usr/local/sbin/hell-defense-manual list         # サーバーで人が使う: 一覧
+    …/hell-defense-manual unblock <アドレスか範囲>        #   手動の遮断を 1 つ解除する
+    …/hell-defense-manual release <アドレスか範囲>        #   自動遮断を 1 つ解除する (24 時間は入れ直させない)
+    …/hell-defense-manual clear                           #   手動の遮断と、入れ直させない相手を、全部消す
+
+RHEL 系の sudo は /usr/local/sbin を探さないので、パスを付けて書く。
 
 監査サーバー (hell-mon) は、専用の利用者 hell-block に SSH で入る。鍵には authorized_keys で
 restrict と command= を付けてあり、動くのは gate だけ。相手が送ったコマンドは読まない。

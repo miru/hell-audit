@@ -1,12 +1,18 @@
 //! 決まりの確かめ (`testing::contract`) が、守っていないモジュールを見つけるか。
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use hell_audit_core::collect::Collector;
+use hell_audit_core::policy::Policy;
+use hell_audit_core::report::{ModuleReport, Outcome};
 use hell_audit_core::runner::CommandSpec;
 use hell_audit_core::testing::contract::{Sample, check};
-use hell_audit_core::testing::{FakeHost, FakeRunner};
+use hell_audit_core::testing::{FakeHost, FakeRunner, sample_time};
 use hell_audit_core::{
     Availability, EvalInput, Facts, Finding, HostCtx, Interval, Layer, Manifest, Module,
-    ModuleError, OsFamily, Privilege, RawOutput, Severity,
+    ModuleError, ModuleSet, OsFamily, Privilege, RawOutput, Severity, audit,
 };
 use serde_json::json;
 
@@ -94,5 +100,40 @@ fn careless_module_is_caught_with_a_sample() {
             "message が空",
             "出てはいけない文",
         ],
+    );
+}
+
+/// 判定の中の不具合を突く報告が 1 台から来ても、ほかの結果まで失わない
+#[test]
+fn a_panic_while_judging_is_a_finding() {
+    let modules = ModuleSet::new().with(Careless);
+    let host = FakeHost::new(&[("/etc/os-release", "ID=ubuntu\n")]).unwrap();
+    let mut report = Collector {
+        os: host.os(),
+        hostname: "sample".into(),
+        agent_version: "0".into(),
+        root: host.root(),
+        runner: Arc::new(FakeRunner::new()),
+        is_root: true,
+        disabled: BTreeSet::new(),
+    }
+    .collect(&modules, &[], sample_time());
+    let facts = Facts::new(&json!({"all": 1})).unwrap();
+    report.modules.insert(
+        MANIFEST.id.into(),
+        ModuleReport {
+            version: MANIFEST.version,
+            duration_ms: 0,
+            outcome: Outcome::Ok { facts },
+            errors: Vec::new(),
+        },
+    );
+    let policy = Policy::parse("").unwrap();
+    let findings = audit::evaluate(&modules, "web1", &report, &[], &policy, sample_time());
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "evaluation_failed" && f.subject == MANIFEST.id),
+        "{findings:#?}"
     );
 }

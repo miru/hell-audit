@@ -67,7 +67,7 @@ Run this as root on the audited server. Create the output directory first. It mu
 
 ```bash
 sudo install -d -m 0700 /var/lib/hell-audit
-sudo hell-audit-agent collect --output /var/lib/hell-audit/report.json
+sudo /usr/local/bin/hell-audit-agent collect --output /var/lib/hell-audit/report.json
 ```
 
 Most of the time goes to `lynis` and `integrity` (which reads the files of every package). On the test VM (Ubuntu 26.04) the whole run took about 1 minute. `integrity` grows with the amount of package files; on a system with about 10 GB it took 8 minutes. To try a single module, add `--module host` (you can give it more than once). `host` alone does not need root.

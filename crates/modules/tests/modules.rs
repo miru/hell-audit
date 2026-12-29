@@ -7,6 +7,7 @@ use hell_audit_core::collect::Collector;
 use hell_audit_core::policy::Policy;
 use hell_audit_core::report::{CollectionError, Outcome, Report};
 use hell_audit_core::runner::CommandOutput;
+use hell_audit_core::testing::contract;
 use hell_audit_core::testing::{FakeHost, FakeRunner};
 use hell_audit_core::{EvalInput, Facts, Finding, Module, Severity, audit};
 use hell_audit_modules::bundled::{aide, cargo, modsecurity, nginx, tailscale, webscan};
@@ -466,7 +467,13 @@ fn judged(
     }
     .collect(&builtin(), &[id.to_owned()], at(hours));
     let policy = Policy::parse(policy).unwrap();
-    let findings = audit::evaluate(&builtin(), "web1", &report, past, &policy, at(hours));
+    let modules = builtin();
+    if let Outcome::Ok { facts } = &report.modules[id].outcome {
+        let module = modules.get(id).unwrap();
+        let huge = contract::check_huge_numbers(module, facts, &policy.module("web1", id));
+        assert_eq!(huge, None);
+    }
+    let findings = audit::evaluate(&modules, "web1", &report, past, &policy, at(hours));
     let own = findings.into_iter().filter(|f| f.module == id);
     (report.clone(), own.collect())
 }

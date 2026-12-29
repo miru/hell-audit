@@ -407,7 +407,7 @@ class Rule:
         before = len(values)
         values.pop(value, None)
         values[value] = when
-        while when - values[first := next(iter(values))] > self.window or len(values) > self.limit * MAX_TIMES:
+        while when - values[(first := next(iter(values)))] > self.window or len(values) > self.limit * MAX_TIMES:
             del values[first]
         self.total += len(values) - before
         if len(values) * 2 <= self.limit:

@@ -52,6 +52,13 @@ impl Default for Policy {
     }
 }
 
+impl Data {
+    /// 数は、乗っ取られたサーバーが好きに書ける。あふれても止まらないようにする
+    fn total(&self) -> u32 {
+        self.esm_infra_updates.saturating_add(self.esm_apps_updates)
+    }
+}
+
 impl Module for Pro {
     fn manifest(&self) -> &'static Manifest {
         &MANIFEST
@@ -111,14 +118,14 @@ impl Module for Pro {
             esm_apps_updates: number("num_esm_apps_updates")?,
             packages,
         };
-        let total = data.esm_infra_updates + data.esm_apps_updates;
+        let total = data.total();
         Ok(Facts::new(&data)?.metric("esm_updates", Some(total)))
     }
 
     fn evaluate(&self, input: &EvalInput<'_>) -> Result<Vec<Finding>, ModuleError> {
         let data: Data = input.facts.typed()?;
         let policy: Policy = input.policy()?;
-        let total = data.esm_infra_updates + data.esm_apps_updates;
+        let total = data.total();
         if total == 0 {
             return Ok(Vec::new());
         }
@@ -140,7 +147,7 @@ impl Module for Pro {
                 let lasting = past.len() == before
                     && past.iter().all(|p| {
                         p.attached == Some(true)
-                            && p.esm_infra_updates + p.esm_apps_updates > 0
+                            && p.total() > 0
                             && !p.packages.is_disjoint(&data.packages)
                     });
                 if lasting {

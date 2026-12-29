@@ -67,7 +67,7 @@ RHEL 本体では、サブスクリプションで CodeReady Builder を有効�
 
 ```bash
 sudo install -d -m 0700 /var/lib/hell-audit
-sudo hell-audit-agent collect --output /var/lib/hell-audit/report.json
+sudo /usr/local/bin/hell-audit-agent collect --output /var/lib/hell-audit/report.json
 ```
 
 時間の大半は `lynis` と `integrity` (全部のパッケージのファイルを読む) で、試験の VM (Ubuntu 26.04) では全部で 1 分ほどだった。`integrity` はパッケージのファイルの量に比例し、約 10 GB の環境では 8 分かかった。1 つのモジュールだけを試すときは `--module host` のように書く (何度でも書ける)。`host` だけなら root でなくてよい。

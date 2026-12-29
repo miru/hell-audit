@@ -94,7 +94,7 @@ sequenceDiagram
 
 Raw output does not go into the report. Only the facts that `parse` made go into it, so full logs and full configuration files do not leave the server.
 
-If one module fails, the other modules continue. A bug inside a module (a panic) is also recorded in the report as `failed` for that module.
+If one module fails, the other modules continue. A bug inside a module (a panic) is also recorded in the report as `failed` for that module. A bug while judging on the audit server becomes `evaluation_failed` for that module, and the audit of the other modules and servers continues.
 
 ### Layers of modules
 

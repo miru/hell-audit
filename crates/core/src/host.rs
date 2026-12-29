@@ -350,7 +350,6 @@ impl HostCtx {
     }
 }
 
-/// 名前付きパイプやデバイスを開いて止まらないように、ふつうのファイルだけを開く
 /// UTF-8 ならそのまま (写さない)、違えば壊れた所を置き換える
 fn to_text(data: Vec<u8>) -> String {
     String::from_utf8(data).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())

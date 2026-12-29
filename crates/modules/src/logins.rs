@@ -212,7 +212,7 @@ impl Module for Logins {
                 ));
             }
         }
-        if data.failed + data.invalid_users > 0 {
+        if data.failed > 0 || data.invalid_users > 0 {
             let message = format!(
                 "SSH のログインの失敗: 認証の失敗 {} 回、居ないユーザー {} 回。多い送信元は {}",
                 data.failed,

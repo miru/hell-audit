@@ -158,7 +158,7 @@ What the key can do:
 - Blocks go into the table `inet hell_manual` and stop only connections that begin inbound. nftables counts the expiry, so a block ends even if the gate or hell-mon is down. After a reboot, blocks are put back for the time that remains
 - An address held out of the automatic blocks is removed again every 15 seconds for the chosen time, even if it is blocked again. During that time its attacks are not stopped automatically. Stopping the gate returns the automatic blocks to their normal behaviour
 - Blocks and lifts are also logged on the server (`journalctl -u hell-defense-manual`). Dropped packets appear in the kernel log with the prefix `[nft manual in] ` (at most 20 a minute)
-- On the server, `sudo hell-defense-manual list` shows the blocks, and `unblock <address>`, `release <address>` and `clear` (lift every manual block) are available
+- On the server, `sudo /usr/local/sbin/hell-defense-manual list` shows the blocks, and `unblock <address>`, `release <address>` and `clear` (lift every manual block) are available
 - With `absent`, every manual block is lifted and the key, the user and the gate are removed
 - If sshd uses `AllowUsers` or `AllowGroups`, add `hell-block` first. Otherwise the role stops without changing anything
 

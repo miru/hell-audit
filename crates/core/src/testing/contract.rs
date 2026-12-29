@@ -166,6 +166,7 @@ impl Sample<'_> {
             Ok(list) => all.extend(list),
             Err(e) => out.push(format!("{e} (前の報告があるとき)")),
         }
+        out.extend(check_huge_numbers(module, &facts, &self.policy));
         let mut seen = BTreeSet::new();
         for f in &findings {
             if !seen.insert((&f.code, &f.subject)) {
@@ -218,6 +219,62 @@ fn evaluate(
         policy,
         now: sample_time(),
     })
+}
+
+/// 数は、乗っ取られたサーバーが好きに書ける。事実の中の整数をどれも大きくしても panic しないか
+pub fn check_huge_numbers(module: &dyn Module, facts: &Facts, policy: &Value) -> Option<String> {
+    let judge = |f: &Facts| quiet(|| evaluate(module, f, &[f], policy)).map(|r| r.is_ok());
+    let id = module.manifest().id;
+    enlarged(facts, judge)
+        .is_none()
+        .then(|| format!("{id}: 大きすぎる数で evaluate が panic する"))
+}
+
+/// 事実の中の整数を、`judge` が受け取る範囲でいちばん大きくしたもの。
+/// `judge` は、読めたか (型に入らない数なら false) を返し、panic したら無し
+fn enlarged(facts: &Facts, judge: impl Fn(&Facts) -> Option<bool>) -> Option<Facts> {
+    fn integers(value: &Value, at: &str, out: &mut Vec<String>) {
+        match value {
+            Value::Number(n) if n.is_u64() => out.push(at.to_owned()),
+            Value::Array(all) => {
+                for (i, v) in all.iter().enumerate() {
+                    integers(v, &format!("{at}/{i}"), out);
+                }
+            }
+            Value::Object(all) => {
+                for (key, v) in all {
+                    let key = key.replace('~', "~0").replace('/', "~1");
+                    integers(v, &format!("{at}/{key}"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    integers(&facts.data, "", &mut found);
+    let mut facts = facts.clone();
+    for at in found {
+        let before = facts.data.pointer(&at)?.clone();
+        let sizes = [
+            u64::MAX,
+            i64::MAX.unsigned_abs(),
+            u32::MAX.into(),
+            u16::MAX.into(),
+            u8::MAX.into(),
+        ];
+        let mut fits = false;
+        for size in sizes {
+            *facts.data.pointer_mut(&at)? = size.into();
+            fits = judge(&facts)?;
+            if fits {
+                break;
+            }
+        }
+        if !fits {
+            *facts.data.pointer_mut(&at)? = before;
+        }
+    }
+    Some(facts)
 }
 
 fn quiet<T>(run: impl FnOnce() -> T) -> Option<T> {

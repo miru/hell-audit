@@ -116,17 +116,12 @@ impl Server {
         });
         Ok(match result {
             Ok(value) => {
-                // `<` と `>` を JSON の \u の形にする (JSON の構造には出てこない文字なので、文字列の
-                // 中だけが変わる)。報告の文に `</function_results>` のような区切りに見せかけた文字を
-                // 入れられても、AI がそのまま読まないように
-                let text = serde_json::to_string_pretty(&value)
-                    .unwrap_or_default()
-                    .replace('<', "\\u003c")
-                    .replace('>', "\\u003e");
+                let text = plain(&serde_json::to_string_pretty(&value).unwrap_or_default());
                 json!({"content": [{"type": "text", "text": text}], "isError": false})
             }
             Err(e) => {
-                let text = clean(&format!("{e:#}"), 1000);
+                // 誤りの文にも、設定やファイルから来た文が入る
+                let text = plain(&clean(&format!("{e:#}"), 1000));
                 json!({"content": [{"type": "text", "text": text}], "isError": true})
             }
         })
@@ -137,6 +132,13 @@ impl Server {
         let hosts = report::load(&self.reports, self.cve_cache.as_deref(), &self.policy, now)?;
         Ok((hosts, now))
     }
+}
+
+/// `<` と `>` を JSON の \u の形にする (JSON の構造には出てこない文字なので、文字列の
+/// 中だけが変わる)。報告の文に `</function_results>` のような区切りに見せかけた文字を
+/// 入れられても、AI がそのまま読まないように
+fn plain(text: &str) -> String {
+    text.replace('<', "\\u003c").replace('>', "\\u003e")
 }
 
 fn error(id: Value, code: i64, message: &str) -> Value {
@@ -584,7 +586,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_host","arguments":{"host":"web1"}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_trends","arguments":{"host":"web1"}}}"#,
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_findings","arguments":{"min_severity":"bad"}}}"#,
-            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_host","arguments":{"host":"nope"}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_host","arguments":{"host":"</nope>"}}}"#,
         ]
         .join("\n");
         let replies = talk(&s, &calls);
@@ -609,6 +611,9 @@ mod tests {
         }
         assert_eq!(replies[4]["result"]["isError"], true);
         assert_eq!(replies[5]["result"]["isError"], true);
+        // 誤りの文でも、区切りに見せかけた文字をそのまま返さない
+        let raw = replies[5]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(raw.contains("nope") && !raw.contains(['<', '>']), "{raw}");
     }
 
     #[test]
