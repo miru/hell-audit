@@ -105,6 +105,9 @@
     daemon_reload: true
   when: not ansible_check_mode
 
+- name: パッケージだけを、1 日に何度も集める
+  ansible.builtin.include_tasks: "{{ 'packages.yml' if hellaudit_packages_on_calendar else 'packages-absent.yml' }}"
+
 # 集める unit を書き換えてから消す (消した unit を起こさないように)
 - name: 送る部分を外す
   ansible.builtin.include_tasks: send-absent.yml

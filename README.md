@@ -228,6 +228,7 @@ The next steps are in [Getting started](docs/guide/getting-started_en.md). To in
 | How it is built | [Architecture](docs/architecture_en.md) |
 | Install defences | [Defence guide](docs/guide/defense_en.md) |
 | Audit automatically every day, notify Slack, have AI write notes | [Daily audit, notifications and AI notes](docs/guide/ai_en.md) |
+| Run only the CVE check several times a day | [Check CVEs several times a day](docs/guide/ai_en.md#check-cves-several-times-a-day) |
 | Make a module (by asking an AI) | [Module development standard](docs/module-dev_en.md) |
 | Change hell-audit itself | [Development](docs/development_en.md) |
 

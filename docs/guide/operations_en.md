@@ -78,6 +78,8 @@ The server writes its own report, so a server where root was taken can falsify i
 | `evaluation_failed` | A misspelled policy, or different versions of the agent and hell-audit. Bring both to the same version |
 | `security_updates_pending` | The same security updates were still pending in 3 reports in a row. Apply them |
 | `cve_update_pending`, `cve_exploited` | Install the fixed version. Use `internet` in the policy to say which parts are reachable from outside |
+| `cve_check_stale`, `cve_watch_stale` | The daily run, or the short-interval check (`tools/cve-watch.sh`), has stopped. Look at the launchd or systemd log |
+| `cve_packages_stale` | No package list is arriving from the server. Run `systemctl status hell-audit-packages.timer hell-audit-send-packages` on the server and `hell-mon receive list` on the receive endpoint |
 | `firewall_inactive` | The firewall is stopped. Check whether that is intended |
 | `config_change_without_audit` | A configuration changed with no audit record. Find out who changed it |
 | AIDE findings such as `aide_changed` | See "When AIDE reports differences" below |

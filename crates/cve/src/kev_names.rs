@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use hell_audit_core::text::clean;
 use hell_audit_core::{Finding, Severity};
 use time::OffsetDateTime;
 
@@ -59,13 +60,11 @@ pub(crate) fn judge(
             continue;
         }
         let open = hits.iter().filter(|h| !h.acknowledged);
-        let severity = open.fold(Severity::Info, |severity, hit| {
-            severity.max(if hit.age.is_some_and(|a| a <= NEW_DAYS) {
-                Severity::Critical
-            } else {
-                Severity::Warning
-            })
-        });
+        let severity = open.fold(Severity::Info, |severity, hit| severity.max(hit.severity()));
+        let critical = hits
+            .iter()
+            .filter(|h| !h.acknowledged && h.severity() == Severity::Critical);
+        let cves = critical.map(|h| clean(h.cve, 60)).collect();
         // 確かめていないもの、新しいものが先
         hits.sort_by_key(|h| (h.acknowledged, h.age.unwrap_or(i64::MIN), h.cve));
         let count = hits.len();
@@ -74,7 +73,9 @@ pub(crate) fn judge(
         let message = format!(
             "{component} の名前が、CISA KEV に最近載った CVE {count} 件に当たった。名前で探しただけなので、入っている版に当たるかを確かめる: {shown}"
         );
-        out.push(Finding::new(severity, "cve_kev_name", component, message));
+        let mut finding = Finding::new(severity, "cve_kev_name", component, message);
+        finding.cves = cves;
+        out.push(finding);
     }
     out
 }
@@ -88,6 +89,14 @@ struct Hit<'a> {
 }
 
 impl Hit<'_> {
+    fn severity(&self) -> Severity {
+        if self.age.is_some_and(|a| a <= NEW_DAYS) {
+            Severity::Critical
+        } else {
+            Severity::Warning
+        }
+    }
+
     fn describe(&self) -> String {
         let name = format!("{} {}", self.entry.vendor, self.entry.product);
         let added = self

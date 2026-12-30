@@ -1,0 +1,41 @@
+# CVE の照合のために、パッケージの版だけを 1 日に何度も集めて送る
+- name: パッケージだけの報告を送る unit
+  ansible.builtin.template:
+    src: hell-audit-send-packages.service.j2
+    dest: /etc/systemd/system/hell-audit-send-packages.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: hellaudit_packages_send_unit
+  when: hellaudit_receive_url | length > 0
+
+- name: パッケージだけを集める unit
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - hell-audit-packages.service
+    - hell-audit-packages.timer
+  register: hellaudit_packages_units
+
+- name: パッケージだけを集める unit の書き方を確かめる
+  ansible.builtin.command:
+    argv: >-
+      {{ ['systemd-analyze', 'verify', '/etc/systemd/system/hell-audit-packages.service',
+          '/etc/systemd/system/hell-audit-packages.timer']
+         + (['/etc/systemd/system/hell-audit-send-packages.service'] if hellaudit_receive_url else []) }}
+  changed_when: false
+  when: not ansible_check_mode
+
+# 初めての --check では、まだ unit のファイルが無い
+- name: パッケージだけを集めるタイマーを動かす
+  ansible.builtin.systemd_service:
+    name: hell-audit-packages.timer
+    enabled: true
+    # 時刻を変えたときは、起動し直さないと次の時刻に反映されない
+    state: "{{ 'restarted' if hellaudit_packages_units is changed else 'started' }}"
+    daemon_reload: "{{ hellaudit_packages_units is changed or hellaudit_packages_send_unit is changed }}"
+  when: not ansible_check_mode

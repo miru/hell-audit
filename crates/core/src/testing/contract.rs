@@ -301,6 +301,7 @@ fn collect(module: &dyn Module, host: &FakeHost, runner: Arc<dyn Runner>) -> Rep
         generated_at: sample_time(),
         modules: BTreeMap::from([(module.manifest().id.to_owned(), result)]),
         disabled: BTreeSet::new(),
+        partial: false,
     }
 }
 

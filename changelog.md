@@ -6,6 +6,31 @@
 
 - 開発も公開のリポジトリの `develop` で行うようにした (D103)。開発者向けの手引きと仕様書 (日英) の、ブランチとリリースの手順を直した。プログラムの変更は無い
 
+### 2026-12-30
+
+CVE の照合を、毎日の流れとは別に、1 日に何度も動かせるようにした (D104、D105)。使わなければ、動きは 0.3.0 とほぼ同じ (違いは下の「変わる動き」)。
+
+- `tools/cve-watch.sh` を足した。書き出し、照合、CVE の通知だけを行い、毎日の流れの出力と通知の控えには書かない。launchd と systemd、通知の設定 (`examples/notify-cve.toml`) のサンプルも足した
+- `hell-audit-agent collect --packages-only` と `hell-audit cve --packages` を足した。パッケージとクレートの版だけの報告には `"partial": true` が付き、毎日の判定と推移には使わない。role の `hellaudit_packages_on_calendar` で、集めて送る時刻を決める (既定は使わない)。送る先の hell-mon は、`/ingest/v1/packages` を受ける版が要る
+- 方針の `[modules.cve]` に `check_max_age_hours` (既定 36)、`watch_max_age_hours`、`packages_max_age_hours` を足した。所見 `cve_watch_stale` と `cve_packages_stale` は、書いたときだけ出る
+- `hell-audit cve` と `prune` は、同じ控えを使う照合が動いていれば、終わるのを待つ (`cve --wait`、既定 600 秒)。前はすぐに失敗していた
+- CISA KEV の一覧を、1 時間 45 分たったら取り直す (前は 2 時間)
+- 通知の設定に `min_severity`、`modules`、`repeat_hours` を足した。`--failure` に `--state` を付けると、同じ文を繰り返さない。同じ控えを使う通知は、順番を待つ
+- 要約の JSON と MCP の `list_hosts`、`get_host` に `cve_watched_at` を、critical の CVE の所見に番号の一覧 `cves` (MCP を除く) を足した
+- `tools/test-flows.sh` を足した。2 つの流れを、外に何も送らずに通しで確かめる
+
+設定を変えなくても変わる動き:
+
+- 前から知らせている部品で critical の CVE が増えると、「新しい問題」として知らせる。前は、部品の重大度が同じなら知らせていなかった。入れた最初の回は番号を控えるだけで、知らせない
+- `only_changes = true` のとき、監査に出てこないホストは 20 時間に 1 回だけ知らせる。前は毎回だった
+- `collect --module` の報告にも `"partial": true` が付き、`reports/` に置いても判定しない
+
+適用の順と戻し方:
+
+- hell-mon、agent、監査サーバーの `hell-audit` の順に新しくする。モジュールの版は変わらないので、agent と `hell-audit` の片方だけが新しくても `evaluation_failed` にはならない
+- role を動かすと `/usr/local/bin/hell-audit-send` も変わる。AIDE を使うサーバーでは、agent の更新と一緒に差分に出る
+- 0.3.0 に戻すときは、先に `cve-watch` のタイマーを止め、方針の 3 つの `*_max_age_hours` と、`notify.toml` の新しい項目を消す (0.3.0 は知らない項目を断る)。`hellaudit_packages_on_calendar` は、空にして role を動かしてから戻す。報告、CVE の控え、通知の控えは、そのまま 0.3.0 で読める
+
 ## 0.3.0 (2026-12-29)
 
 初めての正式なリリース (D102)。0.2.0 から入れ替えるときに気をつけること:

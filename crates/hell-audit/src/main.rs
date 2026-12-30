@@ -10,6 +10,7 @@ mod report;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -57,9 +58,20 @@ enum Command {
         /// agent が書いた報告。フォルダなら、その中で `generated_at` がいちばん新しいもの
         /// (`report` が判定するのと同じ報告)
         report: PathBuf,
+        /// パッケージだけの報告 (`hell-audit-agent collect --packages-only`) か、それを置いたフォルダ。
+        /// 全体の報告より新しければ、パッケージとクレートの版をこちらから読む
+        #[arg(long)]
+        packages: Option<PathBuf>,
         /// 取った一覧と、ホストごとの前の結果を置くフォルダ。毎回同じものを使う
         #[arg(long)]
         cache: PathBuf,
+        /// 同じ --cache を使う照合が動いているとき、終わるのを待つ秒数
+        #[arg(long, value_name = "秒", default_value_t = CVE_WAIT)]
+        wait: u64,
+        /// 短い間隔の流れ (tools/cve-watch.sh) の照合として、時刻を控えに残す。
+        /// 止まったことを、方針の `watch_max_age_hours` で毎日の照合と別に知らせるため
+        #[arg(long)]
+        watch: bool,
         /// 判定の方針 (TOML)
         #[arg(long)]
         policy: Option<PathBuf>,
@@ -101,8 +113,9 @@ enum Command {
         /// 新しい問題か、なくなった問題があるときだけ送る (設定の only_changes と同じ)
         #[arg(long)]
         only_changes: bool,
-        /// 監査が終わらなかったことを、この文で知らせる (要約は読まない)
-        #[arg(long, conflicts_with_all = ["summary", "state", "only_changes"])]
+        /// 監査が終わらなかったことを、この文で知らせる (要約は読まない)。--state も書くと、
+        /// 同じ文を設定の repeat_hours の間は繰り返さない
+        #[arg(long, conflicts_with_all = ["summary", "only_changes"])]
         failure: Option<String>,
     },
     /// AI のための MCP のサーバー (標準入出力)。読むだけで、呼ばれるたびに報告を読み直す
@@ -134,6 +147,11 @@ enum Command {
     /// モジュールの一覧 (id、層、説明、使うコマンド)
     Modules,
 }
+
+/// 照合を待つ秒数の既定。1 台を初めて照らすときの、記録を取る時間より長くする
+const CVE_WAIT: u64 = 600;
+/// 通知を待つ時間。送り先 1 つに 90 秒までかかる
+const NOTIFY_WAIT: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Format {
@@ -249,22 +267,22 @@ fn run(command: Command) -> Result<ExitCode> {
             let runner = SystemRunner;
             let config = notify::read_config(&config)?;
             let to = notify::Destinations::new(&runner, &config, proxy())?;
-            if let Some(text) = failure {
-                notify::Notifier::send(
-                    &to,
-                    &format!("hell-audit: 監査が終わらなかった: {}", clean(&text, 500)),
-                )?;
-                writeln!(out, "送った")?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            let (Some(summary), Some(state)) = (summary, state) else {
-                bail!("--summary と --state が要る");
+            // 控えを読んでから書くまでの間に、同じ控えを使う通知を割り込ませない
+            let _lock = state
+                .as_deref()
+                .map(|dir| notify::lock(dir, NOTIFY_WAIT))
+                .transpose()?;
+            let options = config.options(OffsetDateTime::now_utc(), only_changes);
+            let sent = if let Some(text) = failure {
+                notify::failure(&to, &text, state.as_deref(), &options)?
+            } else {
+                let (Some(summary), Some(state)) = (summary, state) else {
+                    bail!("--summary と --state が要る");
+                };
+                let data = read(&summary, 64 * 1024 * 1024)?;
+                notify::run(&to, &data, &state, &options)?
             };
-            let data = read(&summary, 64 * 1024 * 1024)?;
-            let options = notify::Options {
-                only_changes: only_changes || config.only_changes,
-            };
-            match notify::run(&to, &data, &state, &options)? {
+            match sent {
                 notify::Sent::Yes => writeln!(out, "送った")?,
                 notify::Sent::Nothing => writeln!(out, "知らせることは無い")?,
             }
@@ -307,7 +325,8 @@ fn run(command: Command) -> Result<ExitCode> {
                 writeln!(out, "{days} 日より古い毎日の出力を {n} 日分消した")?;
             }
             if let Some(dir) = cve_cache {
-                let n = hell_audit_cve::prune(&dir, now - time::Duration::days(days.into()))?;
+                let before = now - time::Duration::days(days.into());
+                let n = hell_audit_cve::prune(&dir, before, Duration::from_secs(CVE_WAIT))?;
                 writeln!(out, "{days} 日使っていない CVE の控えを {n} 件消した")?;
             }
             Ok(ExitCode::SUCCESS)
@@ -315,23 +334,36 @@ fn run(command: Command) -> Result<ExitCode> {
         Command::Cve {
             host,
             report,
+            packages,
             cache,
+            wait,
+            watch,
             policy,
             format,
         } => {
             let policy = policy
                 .as_deref()
                 .map_or_else(|| Ok(Policy::default()), read_policy)?;
-            let mut report = if report.is_dir() {
+            let full = if report.is_dir() {
                 report::newest(&report)?
             } else {
                 read_report(&report)?
             };
+            let packages = match packages {
+                Some(path) if path.is_dir() => report::newest_packages(&path)?,
+                Some(path) => Some(read_report(&path)?),
+                None => None,
+            };
+            let mut report = hell_audit_cve::with_packages(full, packages);
             policy.turn_off(&host, &builtin(), &mut report);
             let web = Curl::new(&SystemRunner, proxy());
             let policy = policy.module(&host, hell_audit_cve::ID);
-            let now = OffsetDateTime::now_utc();
-            let findings = hell_audit_cve::check(&web, &cache, &host, &report, &policy, now)?;
+            let options = hell_audit_cve::Options {
+                now: OffsetDateTime::now_utc(),
+                wait: Duration::from_secs(wait),
+                watch,
+            };
+            let findings = hell_audit_cve::check(&web, &cache, &host, &report, &policy, &options)?;
             show(&mut out, &findings, format)
         }
     }

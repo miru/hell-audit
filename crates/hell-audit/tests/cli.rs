@@ -254,6 +254,128 @@ fn acknowledged_problems_stay_visible_but_are_not_problems() {
     }
 }
 
+/// パッケージだけの報告が同じフォルダに混ざっても、毎日の判定、推移、「新しい」は変わらない
+#[test]
+fn a_partial_report_does_not_stand_in_for_the_daily_one() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("in/web1")).unwrap();
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.path().join("in/web1").join(name), text).unwrap();
+    };
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_hell-audit"))
+            .current_dir(dir.path())
+            .args(["report", "in", "--json", "out.json"])
+            .output()
+            .unwrap();
+        // 作った時刻の行は毎回変わる
+        let text = String::from_utf8(out.stdout).unwrap();
+        let json = std::fs::read_to_string(dir.path().join("out.json")).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        json["generated_at"] = "".into();
+        (text.lines().skip(3).collect::<Vec<_>>().join("\n"), json)
+    };
+    write("1.json", &report(1, 60, "Ubuntu"));
+    write("2.json", &report(2, 70, "Ubuntu"));
+    let before = run();
+    let mut partial: serde_json::Value = serde_json::from_str(&report(3, 0, "Ubuntu")).unwrap();
+    partial["partial"] = true.into();
+    partial["modules"] = serde_json::json!({"packages": {"version": 2, "duration_ms": 1,
+        "status": "ok", "facts": {"data": {"kernel_release": "", "packages": []}}}});
+    write("3.json", &partial.to_string());
+    assert_eq!(run(), before);
+
+    // それしか無ければ、報告は届いていないとみなす
+    std::fs::remove_file(dir.path().join("in/web1/1.json")).unwrap();
+    std::fs::remove_file(dir.path().join("in/web1/2.json")).unwrap();
+    assert!(run().0.contains("`agent/report_missing`"));
+}
+
+/// 毎日の照合が続いていても、短い間隔の流れが止まったことを、方針に書いた期限で知らせる
+#[test]
+fn a_stopped_short_interval_check_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("in/web1")).unwrap();
+    std::fs::create_dir_all(dir.path().join("cve/hosts")).unwrap();
+    std::fs::write(dir.path().join("in/web1/1.json"), report(1, 60, "Ubuntu")).unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    let ago = |hours: i64| {
+        let at = now - time::Duration::hours(hours);
+        at.format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    };
+    let run = |policy: &str, watched: Option<i64>| {
+        let mut state = serde_json::json!({"baseline": null, "items": [],
+            "last": {"at": ago(3), "findings": []}});
+        if let Some(hours) = watched {
+            state["watched"] = ago(hours).into();
+        }
+        std::fs::write(dir.path().join("cve/hosts/web1.json"), state.to_string()).unwrap();
+        std::fs::write(dir.path().join("policy.toml"), policy).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_hell-audit"))
+            .current_dir(dir.path())
+            .args([
+                "report",
+                "in",
+                "--cve-cache",
+                "cve",
+                "--policy",
+                "policy.toml",
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let watch = "[modules.cve]\nwatch_max_age_hours = 6\n";
+    // 書かなければ見ない (0.3.0 と同じ)
+    for (policy, watched) in [("", None), ("", Some(100)), (watch, Some(5))] {
+        let text = run(policy, watched);
+        assert!(!text.contains("cve_watch_stale"), "{text}");
+        assert!(!text.contains("cve_check_stale"), "{text}");
+    }
+    let text = run(watch, Some(7));
+    assert!(
+        text.contains("`cve/cve_watch_stale`") && text.contains("7 時間前"),
+        "{text}"
+    );
+    assert!(run(watch, None).contains("まだ 1 度も動いていない"));
+    let text = run("[modules.cve]\ncheck_max_age_hours = 2\n", None);
+    assert!(text.contains("最後の CVE の照合が 3 時間前"), "{text}");
+}
+
+/// ネットワークを使う前に断るところまで
+#[test]
+fn cve_waits_for_the_cache_and_needs_a_packages_report_it_can_read() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("in/web1")).unwrap();
+    std::fs::create_dir(dir.path().join("packages")).unwrap();
+    std::fs::create_dir(dir.path().join("cve")).unwrap();
+    let mut full: serde_json::Value = serde_json::from_str(&report(1, 60, "Ubuntu")).unwrap();
+    full["modules"]["packages"] = serde_json::json!({"version": 2, "duration_ms": 1,
+        "status": "ok", "facts": {"data": {"kernel_release": "", "packages": []}}});
+    std::fs::write(dir.path().join("in/web1/1.json"), full.to_string()).unwrap();
+    let run = |packages: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hell-audit"))
+            .current_dir(dir.path())
+            .args(["cve", "in/web1", "--host", "web1", "--cache", "cve"])
+            .args(["--packages", packages, "--wait", "0"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let lock = dir.path().join("cve/lock");
+    let _held = hell_audit_core::lock::exclusive(&lock, std::time::Duration::ZERO)
+        .unwrap()
+        .unwrap();
+    // まだ 1 つも届いていないフォルダは、全体の報告で照らす
+    assert!(run("packages").contains("別の照合が動いていて"));
+    // 無いフォルダと、壊れたものだけのフォルダを、黙って前の一覧で済ませない
+    assert!(run("missing").contains("missing"));
+    std::fs::write(dir.path().join("packages/packages.json"), "{").unwrap();
+    assert!(!run("packages").contains("別の照合が動いていて"));
+}
+
 #[test]
 fn prune_needs_a_folder_and_a_sane_number_of_days() {
     let dir = tempfile::tempdir().unwrap();

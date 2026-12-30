@@ -207,6 +207,7 @@ hell-audit evaluate --host web1 report.json
 | 中の仕組み | [内部構造](docs/architecture_ja.md) |
 | 防御を入れる | [防御の手引き](docs/guide/defense_ja.md) |
 | 毎日自動で監査し、Slack に知らせ、AI に見立てを書かせる | [毎日の監査、通知、AI の見立て](docs/guide/ai_ja.md) |
+| CVE の照合だけを 1 日に何度も動かす | [CVE の照合を 1 日に何度も動かす](docs/guide/ai_ja.md#cve-の照合を-1-日に何度も動かす) |
 | モジュールを作る (AI に頼む) | [モジュール開発の標準](docs/module-dev_ja.md) |
 | 本体を直す | [開発者向けの手引き](docs/development_ja.md) |
 

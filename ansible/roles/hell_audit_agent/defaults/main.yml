@@ -13,6 +13,12 @@ hellaudit_build_cli: true
 # 「この 24 時間」を数えるモジュールがあるので、1 日 1 回にする
 hellaudit_on_calendar: "*-*-* 05:00:00"
 
+# CVE の照合を 1 日に何度も動かすとき、パッケージの版だけを集めて送る時刻 (systemd の OnCalendar)。
+# 空なら使わない。例: "*-*-* 01/2:40:00" (2 時間ごと。最大 5 分ずれる)。
+# 毎日の報告とは別のファイルに書き、別に送るので、毎日の判定には影響しない。
+# 送る先の hell-mon は、/ingest/v1/packages を受ける版が要る (先に hell-mon を新しくする)
+hellaudit_packages_on_calendar: ""
+
 # 標準添付と外部のモジュールのうち、切るもの。書いていないものは使う (ソフトが入っていなければ何もしない)。
 # コアのモジュールは切れない。一覧は docs/modules_ja.md。例: {docker: false, webscan: false}
 # group_vars に全体の分を書き、サーバーごとの違いは host_vars の hellaudit_host_modules に書く (項目ごとに重なる)

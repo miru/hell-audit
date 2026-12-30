@@ -1,0 +1,21 @@
+- name: パッケージだけの報告を送る unit があるか
+  ansible.builtin.stat:
+    path: /etc/systemd/system/hell-audit-send-packages.service
+  register: hellaudit_packages_send_installed
+
+- name: パッケージだけの報告を送るのを止める
+  ansible.builtin.systemd_service:
+    name: hell-audit-send-packages.service
+    state: stopped
+  when: hellaudit_packages_send_installed.stat.exists
+
+- name: パッケージだけの報告を送る unit を消す
+  ansible.builtin.file:
+    path: /etc/systemd/system/hell-audit-send-packages.service
+    state: absent
+  register: hellaudit_packages_send_removed
+
+- name: systemd に読み直させる (パッケージだけの報告を送る unit)
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: hellaudit_packages_send_removed is changed and not ansible_check_mode

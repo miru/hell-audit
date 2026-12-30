@@ -173,6 +173,7 @@ hell-mon serve --ssh (鍵、from=、restrict、command=)--> sshd --> hell-defens
 | 部品 | 状態 | 中身 |
 | --- | --- | --- |
 | `tools/daily-audit.sh` | ある | 書き出し、CVE、レポート、120 日より古いファイルの片付け (D72)、通知。失敗した段階も通知する。全部動いた日は終わった時刻を `last-run.json` に残し、hell-mon が古さを見る (D73) |
+| `tools/cve-watch.sh` | ある | 1 日に何度も動かす、書き出し、CVE の照合、CVE の通知だけの流れ。毎日の流れとは CVE の控えだけを共有する (D104) |
 | `hell-audit notify` | ある | 送り先は `notify.toml` で選ぶ (Slack、Discord、ほかの Webhook。D60)。問題がある日は毎日 1 件、なくなったら 1 回 (D56) |
 | `hell-audit mcp` | ある | 読むだけの 4 つの道具 (D57) |
 | `hell-audit report --notes` | ある | AI の見立てを確かめて入れる (D55) |

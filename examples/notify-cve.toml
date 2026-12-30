@@ -1,0 +1,15 @@
+# 1 日に何度も動かす CVE の照合 (tools/cve-watch.sh) の、通知の設定のサンプル。
+# $ cp examples/notify-cve.toml ~/.config/hell-audit/notify-cve.toml
+# そのパスを、設定 (daily.sh) の HELL_AUDIT_NOTIFY_CVE に書く。
+# 書き方と、ほかの項目は examples/notify.toml と同じ。毎日の通知の設定とは別のファイルにする。
+
+# CVE の critical だけを、新しいものが出たときと、なくなったときに送る。同じ部品で CVE が増えたときも送る。
+# warning は、毎日の通知とレポートで見る
+modules = ["cve"]
+min_severity = "critical"
+only_changes = true
+
+# Webhook の URL を 1 行だけ書いたファイル (chmod 600)。毎日の通知と同じものを使える
+[[destination]]
+kind = "slack"
+url_file = "slack-webhook"

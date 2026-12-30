@@ -306,7 +306,6 @@ version = "0.3.0"
 dependencies = [
  "hell-audit-core",
  "hell-audit-modules",
- "rustix",
  "serde",
  "serde_json",
  "tempfile",

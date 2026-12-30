@@ -12,8 +12,8 @@ use hell_audit_core::{Acknowledgement, Finding, Severity, audit};
 use hell_audit_modules::builtin;
 
 use crate::notes;
+use time::OffsetDateTime;
 use time::macros::format_description;
-use time::{Duration, OffsetDateTime};
 
 /// 比べるために使う報告の数。1 日 1 回集めていれば 7 日分の推移になる
 pub(crate) const HISTORY: usize = 7;
@@ -37,6 +37,8 @@ pub struct Host {
     pub(crate) before: Option<BTreeSet<String>>,
     pub resolved: Vec<Finding>,
     pub cve_at: Option<OffsetDateTime>,
+    /// 短い間隔の流れ (`cve --watch`) が、最後に CVE を照らした時刻
+    pub cve_watched_at: Option<OffsetDateTime>,
     /// 報告ごとの所見の数。`reports` と同じ順。CVE の照合の所見は入らない
     pub counts: Vec<Counts>,
 }
@@ -85,9 +87,6 @@ impl Host {
     }
 }
 
-/// CVE の照合がこれより古ければ、止まっているとみなす
-const CVE_MAX_AGE: Duration = Duration::hours(36);
-
 pub fn load(
     dir: &Path,
     cve_cache: Option<&Path>,
@@ -135,7 +134,11 @@ fn load_host(
     policy: &Policy,
     now: OffsetDateTime,
 ) -> Result<Host> {
-    let (mut reports, unreadable) = dir.map_or_else(|| Ok(Default::default()), read_reports)?;
+    let (mut reports, unreadable) = match dir {
+        // 一部のモジュールだけの報告を全体の報告と取り違えると、ほかのモジュールが消えたように見える
+        Some(dir) => read_reports(dir, |r| !r.partial)?,
+        None => Default::default(),
+    };
     let modules = builtin();
     for report in &mut reports {
         policy.turn_off(&name, &modules, report);
@@ -195,23 +198,45 @@ fn load_host(
         .filter(|f| !off.contains(&f.module))
         .collect();
 
-    let mut cve_at = None;
+    let (mut cve_at, mut cve_watched_at) = (None, None);
     if let Some(cache) = cve_cache {
-        let problem = match hell_audit_cve::last(cache, &name) {
+        let ages = hell_audit_cve::Policy::ages(&policy.module(&name, hell_audit_cve::ID));
+        let mut problems = Vec::new();
+        match hell_audit_cve::last(cache, &name) {
             // 1 台の壊れた控えで、ほかのサーバーのレポートを止めない
-            Err(e) => Some(("cve_state_unreadable", format!("CVE の照合の控え: {e}"))),
-            Ok(None) => Some(("cve_check_missing", "CVE をまだ照らしていない".to_owned())),
-            Ok(Some(checked)) => {
-                cve_at = Some(checked.at);
-                findings.extend(checked.findings);
-                let age = now - checked.at;
-                (age > CVE_MAX_AGE).then(|| {
-                    let message = format!("最後の CVE の照合が {} 時間前", age.whole_hours());
-                    ("cve_check_stale", message)
-                })
+            Err(e) => problems.push(("cve_state_unreadable", format!("CVE の照合の控え: {e}"))),
+            Ok(last) => {
+                match last.checked {
+                    None => {
+                        let message = "CVE をまだ照らしていない".to_owned();
+                        problems.push(("cve_check_missing", message));
+                    }
+                    Some(checked) => {
+                        cve_at = Some(checked.at);
+                        findings.extend(checked.findings);
+                        let age = now - checked.at;
+                        if age > ages.check {
+                            let message =
+                                format!("最後の CVE の照合が {} 時間前", age.whole_hours());
+                            problems.push(("cve_check_stale", message));
+                        }
+                    }
+                }
+                cve_watched_at = last.watched;
+                // 毎日の照合が cve_check_stale を隠すので、短い間隔の流れは別に見る
+                let what = "短い間隔の CVE の照合 (cve --watch)";
+                let stale = match (ages.watch, last.watched) {
+                    (None, _) => None,
+                    (Some(_), None) => Some(format!("{what} が、まだ 1 度も動いていない")),
+                    (Some(max), Some(at)) => (now - at > max).then(|| {
+                        let hours = (now - at).whole_hours();
+                        format!("{what} の最後が {hours} 時間前。止まっているかもしれない")
+                    }),
+                };
+                problems.extend(stale.map(|message| ("cve_watch_stale", message)));
             }
-        };
-        if let Some((code, message)) = problem {
+        }
+        for (code, message) in problems {
             let f = Finding::new(Severity::Warning, code, "", message);
             findings.push(f.assigned(&name, hell_audit_cve::ID));
         }
@@ -233,6 +258,7 @@ fn load_host(
         before,
         resolved,
         cve_at,
+        cve_watched_at,
         counts,
     })
 }
@@ -240,7 +266,20 @@ fn load_host(
 /// フォルダの中で `generated_at` がいちばん新しい報告。ファイルの名前の順ではなく、
 /// レポートが判定するのと同じものを選ぶ
 pub fn newest(dir: &Path) -> Result<Report> {
-    let (reports, unreadable) = read_reports(dir)?;
+    let (reports, unreadable) = read_reports(dir, |r| !r.partial)?;
+    first(dir, reports, &unreadable)
+}
+
+/// パッケージだけの報告のフォルダの中で、いちばん新しいもの。まだ 1 つも無ければ `None`
+pub fn newest_packages(dir: &Path) -> Result<Option<Report>> {
+    let (reports, unreadable) = read_reports(dir, |_| true)?;
+    if reports.is_empty() && unreadable.is_empty() {
+        return Ok(None);
+    }
+    first(dir, reports, &unreadable).map(Some)
+}
+
+fn first(dir: &Path, reports: Vec<Report>, unreadable: &Unreadable) -> Result<Report> {
     reports.into_iter().next().with_context(|| {
         let first = unreadable
             .first()
@@ -256,8 +295,8 @@ pub fn newest(dir: &Path) -> Result<Report> {
 type Unreadable = Vec<(PathBuf, String)>;
 
 /// 新しい順の報告と、読めなかったもの。報告はサーバーが書くので、1 台の壊れた報告で
-/// ほかのサーバーの監査を止めない
-fn read_reports(dir: &Path) -> Result<(Vec<Report>, Unreadable)> {
+/// ほかのサーバーの監査を止めない。`wanted` でないものは、無いものとして扱う
+fn read_reports(dir: &Path, wanted: fn(&Report) -> bool) -> Result<(Vec<Report>, Unreadable)> {
     let (mut reports, mut unreadable) = (Vec::new(), Vec::new());
     for entry in std::fs::read_dir(dir).with_context(|| dir.display().to_string())? {
         let path = entry?.path();
@@ -265,7 +304,8 @@ fn read_reports(dir: &Path) -> Result<(Vec<Report>, Unreadable)> {
             continue;
         }
         match crate::read_report(&path) {
-            Ok(report) => reports.push(report),
+            Ok(report) if wanted(&report) => reports.push(report),
+            Ok(_) => {}
             Err(e) => unreadable.push((path, format!("{:#}", e.root_cause()))),
         }
         // 使わない古い報告を、メモリに溜めない
@@ -734,6 +774,7 @@ pub fn summary(hosts: &[Host], now: OffsetDateTime) -> serde_json::Value {
                 "os": h.reports.first().map(|r| clean(&r.os.pretty_name, 100)),
                 "last_report": h.reports.first().map(|r| rfc(r.generated_at)),
                 "cve_checked_at": h.cve_at.map(rfc),
+                "cve_watched_at": h.cve_watched_at.map(rfc),
                 "findings": findings,
                 "resolved": h.resolved,
             })

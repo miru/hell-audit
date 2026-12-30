@@ -165,7 +165,7 @@ fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "list_hosts",
-            "description": "監査しているホストの一覧。状態 (critical、warning、ok)、所見の数 (acknowledged は、運用者が期限付きで承認して info に下げた問題)、OS、最後の報告と CVE の照合の時刻。",
+            "description": "監査しているホストの一覧。状態 (critical、warning、ok)、所見の数 (acknowledged は、運用者が期限付きで承認して info に下げた問題)、OS、最後の報告と CVE の照合の時刻 (cve_watched_at は、短い間隔の照合が最後に動いた時刻)。",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": read_only,
         }),
@@ -221,6 +221,7 @@ fn list_hosts(hosts: &[Host]) -> Value {
                 "os": h.reports.first().map(|r| clean(&r.os.pretty_name, 100)),
                 "last_report": h.reports.first().map(|r| rfc(r.generated_at)),
                 "cve_checked_at": h.cve_at.map(rfc),
+                "cve_watched_at": h.cve_watched_at.map(rfc),
             })
         })
         .collect();
@@ -246,6 +247,8 @@ fn find_host<'a>(hosts: &'a [Host], args: &Value) -> Result<&'a Host> {
 fn finding(h: &Host, f: &Finding) -> Value {
     let mut value = serde_json::to_value(f).unwrap_or_default();
     if let Some(map) = value.as_object_mut() {
+        // 番号は文の中にもある。何百件もあると AI の文脈を埋めるので、通知のための全部の一覧は渡さない
+        map.remove("cves");
         map.insert("change".into(), h.change(f).map(|c| c.as_str()).into());
     }
     value
@@ -379,6 +382,7 @@ fn get_host(hosts: &[Host], args: &Value, now: OffsetDateTime) -> Result<Value> 
         "agent_version": h.reports.first().map(|r| clean(&r.agent_version, 40)),
         "last_report": h.reports.first().map(|r| rfc(r.generated_at)),
         "cve_checked_at": h.cve_at.map(rfc),
+        "cve_watched_at": h.cve_watched_at.map(rfc),
         "modules": modules,
         "disabled_modules": disabled,
         "unknown_modules": {"count": unknown.len(), "names": unknown.iter().take(MAX_UNKNOWN).collect::<Vec<_>>()},
@@ -691,6 +695,7 @@ mod tests {
             before: None,
             resolved: vec![],
             cve_at: None,
+            cve_watched_at: None,
             counts: vec![],
         };
         let a = host("a", (0..5).map(|i| f("a", i, Severity::Critical)).collect());

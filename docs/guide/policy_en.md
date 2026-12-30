@@ -111,7 +111,7 @@ The meaning and default of each key are in the "Policy key" column of each modul
 | `integrity` | `expected_unowned` | Files confirmed to be fine without an owning package |
 | `lynis` | `index_drop` | How far the hardening index may drop |
 | `correlate` | `skip` | Correlations that do not apply |
-| `cve` | `internet`, `kernel_subsystems`, `update_warning_hours`, `epss_critical`, `acknowledged`, `kev_names`, `go_modules`, `ghsa` | Parts reachable from outside, CVEs confirmed to have no effect |
+| `cve` | `internet`, `kernel_subsystems`, `update_warning_hours`, `epss_critical`, `acknowledged`, `kev_names`, `go_modules`, `ghsa`, `check_max_age_hours`, `watch_max_age_hours`, `packages_max_age_hours` | Parts reachable from outside, CVEs confirmed to have no effect, when the check counts as stopped |
 
 Modules not listed here (sshd, nginx and others) have no policy keys. Every bundled and external module accepts [`enabled`](#turning-modules-off).
 
@@ -125,6 +125,17 @@ Modules not listed here (sshd, nginx and others) have no policy keys. Every bund
 [hosts.web1.modules.cve]
 internet = ["kernel", "openssl", "nginx", "app1"]   # app1 is the name written in hellaudit_cargo_locks
 ```
+
+### Be told when the CVE check stops
+
+```toml
+[modules.cve]
+check_max_age_hours = 36       # default; cve_check_stale when the last check is older than this
+watch_max_age_hours = 6        # cve_watch_stale when the last short-interval check is older; not checked if absent
+packages_max_age_hours = 6     # cve_packages_stale when the checked package list is older; not checked if absent
+```
+
+All are warnings, in hours from 1 to 8760. Write the last two only when you [check CVEs several times a day](ai_en.md#check-cves-several-times-a-day). While the daily check runs, `cve_check_stale` does not appear, so use `watch_max_age_hours` to notice that the short-interval check stopped. On a server that does not send its package list several times a day, `packages_max_age_hours` would raise a finding every day.
 
 ### Acknowledge a CVE confirmed to have no effect
 

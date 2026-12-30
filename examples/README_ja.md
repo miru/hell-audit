@@ -10,10 +10,11 @@
 | 同じフォルダの [group_vars/audited.yml](../ansible/inventories/example-basic/group_vars/audited.yml) | 同じ | Ansible | 任意 | 全部のサーバーの設定 (`hellaudit_modules` など) |
 | 同じフォルダの [host_vars/web1.yml](../ansible/inventories/example-basic/host_vars/web1.yml) | 同じ。ファイルの名前はサーバーの名前 | Ansible | 任意 | サーバーごとの設定 (`hellaudit_host_modules`、トークン、防御) |
 | [policy.toml](policy.toml) | 監査サーバー。例: `~/hell-audit/policy.toml` | `hell-audit` の `--policy` | 任意 | 判定のしきい値と前提 |
-| [daily.sh](daily.sh) | 監査サーバーの `~/.config/hell-audit/daily.sh` | `tools/daily-audit.sh` | 毎日動かすなら必須 | 毎日の流れのパスの設定 |
+| [daily.sh](daily.sh) | 監査サーバーの `~/.config/hell-audit/daily.sh` | `tools/daily-audit.sh`、`tools/cve-watch.sh` | 毎日動かすなら必須 | 毎日の流れと、短い間隔の CVE の照合のパスの設定 |
 | [notify.toml](notify.toml) | 監査サーバーの `~/.config/hell-audit/notify.toml` | `hell-audit notify` | 通知するなら必須 | 通知の送り先 |
-| [launchd/](launchd/com.example.hell-audit.daily.plist) | `~/Library/LaunchAgents/` | macOS の監査サーバー | 毎日動かすなら | 毎日の流れを動かす時刻 |
-| [systemd/](systemd/) の `.service` と `.timer` | `~/.config/systemd/user/` | Linux の監査サーバー | 毎日動かすなら | 毎日の流れを動かす時刻 |
+| [notify-cve.toml](notify-cve.toml) | 監査サーバーの `~/.config/hell-audit/notify-cve.toml` | `tools/cve-watch.sh` | 任意 | 短い間隔の CVE の照合の、通知の送り先と範囲 |
+| [launchd/](launchd/) の `daily` と `cve` | `~/Library/LaunchAgents/` | macOS の監査サーバー | 毎日動かすなら `daily` | 毎日の流れと、短い間隔の CVE の照合 (任意) を動かす時刻 |
+| [systemd/](systemd/) の `daily` と `cve` の `.service` と `.timer` | `~/.config/systemd/user/` | Linux の監査サーバー | 毎日動かすなら `daily` | 同じ |
 | [agent.toml](agent.toml) | 監査されるサーバーの `/etc/hell-audit/agent.toml` | `hell-audit-agent` | Ansible なら不要 (role が作る) | 使うモジュール |
 
 レポートの見本と、AI の見立てを入れたレポートを自分の環境で作るためのテンプレートは [ai-report/](ai-report/README_ja.md) にある。

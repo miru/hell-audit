@@ -109,6 +109,7 @@ All settings and their defaults are in [defaults/main.yml](../../ansible/roles/h
 | `hellaudit_agent_sha256` | `""` | SHA-256 of `hellaudit_agent_src`. Required when `hellaudit_agent_src` is set |
 | `hellaudit_build_cli` | `true` | When building, also build `hell-audit` for the audit server |
 | `hellaudit_on_calendar` | `*-*-* 05:00:00` | When to collect. Each server is shifted by up to 30 minutes, but keeps the same time every day |
+| `hellaudit_packages_on_calendar` | `""` | When to collect and send only package versions ([below](#sending-only-the-package-list-several-times-a-day)). Empty means not used |
 | `hellaudit_modules` | `{}` | Modules to turn off ([below](#choosing-the-modules)). Empty means all are used |
 | `hellaudit_host_modules` | `{}` | Differences for that server only, merged into `hellaudit_modules` item by item |
 | `hellaudit_cargo_locks` | `{}` | `Cargo.lock` files to check ([below](#rust-programs-you-build-yourself)) |
@@ -117,7 +118,7 @@ All settings and their defaults are in [defaults/main.yml](../../ansible/roles/h
 | `hellaudit_webscan_unit` | `""` | Watch web probe blocking done by a tool other than the defence role ([below](#watching-web-probe-blocking-by-another-tool)) |
 | `hellaudit_receive_url` | `""` | Where to send. Empty means nothing is sent ([below](#sending-to-hell-mon)) |
 
-Some modules (logins, blocks, nginx and others) count "the last 24 hours", so collect once a day.
+Some modules (logins, blocks, nginx and others) count "the last 24 hours", so collect once a day. Only package versions may be collected more often.
 
 ### Choosing the modules
 
@@ -252,6 +253,26 @@ hell-mon receive export reports; hell-audit report reports > report.md
 ```
 
 `export` writes, for each host, the newest report and, for the 7 days before it, the last report of each day.
+
+### Sending only the package list several times a day
+
+When the audit server [checks CVEs several times a day](ai_en.md#check-cves-several-times-a-day), servers can collect and send only package and crate versions at a short interval, so that an installed update is noticed soon. Put the following in `group_vars/audited.yml` and run the role.
+
+```yaml
+hellaudit_packages_on_calendar: "*-*-* 01/2:40:00"   # every 2 hours, shifted by up to 5 minutes
+```
+
+| Unit | What it does |
+| --- | --- |
+| `hell-audit-packages.timer`, `.service` | Writes `/var/lib/hell-audit/packages.json` with `hell-audit-agent collect --packages-only` (root) |
+| `hell-audit-send-packages.service` | Sends it to `/ingest/v1/packages` on the receive endpoint. On failure, up to 3 tries at 10-minute intervals |
+
+- It is written to a different file from the daily report (`report.json`) and kept apart on the receive endpoint, so daily evaluation and trends are not affected
+- **First update hell-mon on the receive endpoint to a version that accepts `/ingest/v1/packages`.** An older endpoint answers 404 and the sending unit stays failed (the daily report still arrives)
+- Export with `hell-mon receive export --packages <directory>`. `tools/cve-watch.sh` and `tools/daily-audit.sh` do this themselves when `HELL_AUDIT_PACKAGES=yes`
+- To stop, set it back to empty and run the role. The units and the file are removed
+
+When fetching over SSH, overwrite `packages/web1/packages.json` in `HELL_AUDIT_HOME` with `packages.json`, in the same way as below.
 
 ### Fetching over SSH
 

@@ -36,6 +36,10 @@ pub struct Finding {
     /// 何についての所見か (`/var`、パッケージ名など)。無ければ空
     pub subject: String,
     pub message: String,
+    /// critical の CVE の所見で、critical にしている CVE の番号の全部。`message` は 10 件で切り、`id` は
+    /// 部品ごとに同じなので、通知はこれで、増えた CVE を見分ける
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cves: Vec<String>,
     /// 方針で承認した問題。`severity` は info に下げてある
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acknowledged: Option<Acknowledgement>,
@@ -66,6 +70,7 @@ impl Finding {
             severity,
             subject: clean(subject.as_ref(), 200),
             message: clean(message.as_ref(), 1000),
+            cves: Vec::new(),
             acknowledged: None,
         }
     }

@@ -109,6 +109,7 @@ ansible-playbook -i inventories/mine audited.yml
 | `hellaudit_agent_sha256` | `""` | `hellaudit_agent_src` の SHA-256。`hellaudit_agent_src` を書いたら必須 |
 | `hellaudit_build_cli` | `true` | ビルドのとき、監査サーバーで使う `hell-audit` も作る |
 | `hellaudit_on_calendar` | `*-*-* 05:00:00` | 集める時刻。サーバーごとに最大 30 分ずれるが、毎日同じ時刻になる |
+| `hellaudit_packages_on_calendar` | `""` | パッケージの版だけを集めて送る時刻 ([下](#パッケージの一覧だけを何度も送る))。空なら使わない |
 | `hellaudit_modules` | `{}` | 切るモジュール ([下](#使うモジュールを選ぶ))。空なら全部を使う |
 | `hellaudit_host_modules` | `{}` | そのサーバーだけの違い。`hellaudit_modules` に項目ごとに重なる |
 | `hellaudit_cargo_locks` | `{}` | 照らす `Cargo.lock` ([下](#自分でビルドした-rust-のプログラム)) |
@@ -117,7 +118,7 @@ ansible-playbook -i inventories/mine audited.yml
 | `hellaudit_webscan_unit` | `""` | 防御の role でない道具の、Web の探査の遮断を見る ([下](#別の道具の-web-の探査の遮断を見る)) |
 | `hellaudit_receive_url` | `""` | 送る先。空なら送らない ([下](#hell-mon-に送る)) |
 
-「この 24 時間」を数えるモジュール (logins、blocks、nginx など) があるので、集めるのは 1 日 1 回にする。
+「この 24 時間」を数えるモジュール (logins、blocks、nginx など) があるので、集めるのは 1 日 1 回にする。1 日に何度も集めてよいのは、パッケージの版だけ。
 
 ### 使うモジュールを選ぶ
 
@@ -248,6 +249,26 @@ hell-mon receive export reports; hell-audit report reports > report.md
 ```
 
 `export` は、ホストごとにいちばん新しい報告と、その前の 7 日分の、日ごとの最後のものを書き出す。
+
+### パッケージの一覧だけを何度も送る
+
+監査サーバーで [CVE の照合を 1 日に何度も動かす](ai_ja.md#cve-の照合を-1-日に何度も動かす)とき、更新を当てたことがすぐに分かるように、パッケージとクレートの版だけを短い間隔で集めて送れる。`group_vars/audited.yml` に次を書いて role を実行する。
+
+```yaml
+hellaudit_packages_on_calendar: "*-*-* 01/2:40:00"   # 2 時間ごと。最大 5 分ずれる
+```
+
+| unit | すること |
+| --- | --- |
+| `hell-audit-packages.timer`、`.service` | `hell-audit-agent collect --packages-only` で `/var/lib/hell-audit/packages.json` を書く (root) |
+| `hell-audit-send-packages.service` | 受け口の `/ingest/v1/packages` に送る。失敗したら 10 分おきに 3 回まで |
+
+- 毎日の報告 (`report.json`) とは別のファイルに書き、受け口でも別に置くので、毎日の判定と推移には影響しない
+- **先に受け口の hell-mon を、`/ingest/v1/packages` を受ける版にする。** 古い受け口は 404 で断り、送る unit が失敗のまま残る (毎日の報告は届く)
+- 書き出しは `hell-mon receive export --packages <フォルダ>`。`tools/cve-watch.sh` と `tools/daily-audit.sh` が、`HELL_AUDIT_PACKAGES=yes` のとき自分で行う
+- やめるときは、空に戻して role を実行する。unit とファイルが消える
+
+SSH で取りに行くときは、`packages.json` を `HELL_AUDIT_HOME` の `packages/web1/packages.json` に、下と同じ書き方で上書きする。
 
 ### SSH で取りに行く
 

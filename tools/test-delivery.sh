@@ -46,6 +46,7 @@ receive() { sudo -u hell-mon hell-mon receive "$@"; }
 sudo cat /var/lib/hell-mon/tls/cert.pem >"$work/cert.pem"
 
 finished='Finished hell-audit(-send\.service|: 報告を送る)'
+finished_packages='Finished hell-audit(-send-packages\.service|: パッケージの版だけの報告を送る)'
 declare -A image=([web1]=rockylinux/rockylinux:9 [db1]=ubuntu:24.04)
 declare -A packages=([web1]="ansible-core dnf-utils curl-minimal" [db1]="ansible-core curl ca-certificates")
 for host in web1 db1; do
@@ -61,6 +62,7 @@ audited:
       hellaudit_receive_url: https://$gateway:8318
       hellaudit_receive_token: $token
       hellaudit_receive_ca_src: /conf/cert.pem
+      hellaudit_packages_on_calendar: "*-*-* 01/2:40:00"
 EOF
   cp "$work/cert.pem" "$work/$host/"
   # shellcheck disable=SC2086
@@ -90,6 +92,14 @@ EOF
   done
   tail -n 15 <<<"$sent"
   [[ "$sent" =~ $finished ]]
+  # パッケージの版だけの報告は、別の unit が別の送り先に送る
+  in_host systemctl start hell-audit-packages.service
+  for _ in $(seq 30); do
+    packages_sent="$(in_host journalctl -u hell-audit-send-packages.service --no-pager)"
+    [[ ! "$packages_sent" =~ $finished_packages ]] || break
+    sleep 2
+  done
+  [[ "$packages_sent" =~ $finished_packages ]]
   # 読めないファイルを、空のまま送っていない
   if grep -F 'HTTP 4' <<<"$sent"; then exit 1; fi
   if in_host journalctl --no-pager | grep -qF "$token"; then
@@ -105,9 +115,14 @@ receive list
 exported="$(sudo -u hell-mon mktemp -d)"
 receive export "$exported"
 sudo cp -R "$exported" "$work/reports"
-sudo chown -R "$(id -u)" "$work/reports"
+exported="$(sudo -u hell-mon mktemp -d)"
+receive export --packages "$exported"
+sudo cp -R "$exported" "$work/packages"
+sudo chown -R "$(id -u)" "$work/reports" "$work/packages"
 for host in web1 db1; do
   ls "$work/reports/$host"/*.json
+  jq -se 'length == 1 and .[0].partial' "$work/packages/$host"/*.json >/dev/null
+  jq -se 'length > 0 and all(.partial | not)' "$work/reports/$host"/*.json >/dev/null
 done
 [[ "$(jq -r .os.id "$work/reports/web1/"*.json | sort -u) $(jq -r .os.id "$work/reports/db1/"*.json | sort -u)" == "rocky ubuntu" ]]
 code=0

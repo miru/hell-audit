@@ -7,12 +7,14 @@
 //! - [`tools`] … ログを数える、範囲を読むなど、モジュールが使う小さな道具
 //! - [`testing`] … 作りもののサーバーと、モジュールの決まりの確かめ
 //! - [`finding`] … 判定の結果
+//! - [`lock`] … 監査サーバーのフォルダを、2 つのコマンドが同時に書かないようにする鍵
 //! - [`audit`] … 報告と履歴と方針から、所見をまとめて出す
 
 pub mod audit;
 pub mod collect;
 pub mod finding;
 pub mod host;
+pub mod lock;
 pub mod module;
 pub mod os;
 pub mod policy;

@@ -249,7 +249,9 @@ sequenceDiagram
 - Only package and crate names and versions, CVE numbers, and the GitHub repository names written in the policy's `ghsa` leave the audit server. Which server they belong to is not sent
 - Connections use the OS `curl` (7.66 or later), so the OS takes care of TLS updates. `https_proxy` can be used
 - Things that cannot be checked (snap, packages not built by the distribution, CentOS Stream, etc.) are not silently skipped; they are reported with `cve_not_checked` or `cve_unsupported_os`
-- `hell-audit report --cve-cache` reads the results of the last check from this cache. If they are older than 36 hours, `cve_check_stale` is raised
+- `hell-audit report --cve-cache` reads the results of the last check from this cache. If they are older than 36 hours (`check_max_age_hours` in the policy), `cve_check_stale` is raised
+- To check several times a day, use `tools/cve-watch.sh`. When servers send packages-only reports (`"partial": true`), `--packages` lays them over the full report; the CRS version and other facts still come from the full report. Reports with `"partial": true` are treated as absent in the daily evaluation and trends
+- The cache directory is used by one process at a time through a lock (`lock`, `crates/core/src/lock.rs`). If another check is running, the command waits up to `--wait` seconds (600 by default). The short-interval check (`--watch`) records its own time, so `cve_watch_stale` tells when it stopped
 
 ## Report across hosts
 

@@ -22,6 +22,8 @@ hell-audit の文書とメッセージで使うことば。
 | 履歴 | history | 同じホストの前の報告。増えたものや悪化を見るのに使う |
 | 突き合わせ | correlation | 複数のモジュールの事実を比べる判定。所見のモジュール名は `correlate` |
 | 控え | cache | `hell-audit cve` が取った脆弱性の一覧と、前の照合の結果を置くフォルダ |
+| 短い間隔の照合 | short-interval check | `tools/cve-watch.sh`。CVE の照合と通知だけを 1 日に何度も動かす |
+| パッケージだけの報告 | packages-only report | `hell-audit-agent collect --packages-only` の報告。`"partial": true` が付き、CVE の照合だけに使う |
 | 受け口 | receiver | hell-mon の `hell-mon receive`。サーバーから送られた報告を受けて保存する |
 | 送信の unit | send unit | `hell-audit-send.service`。root でない専用のユーザーで報告を送る |
 | 基準 | baseline | AIDE が比べる、ファイルの状態の記録。人が理由を付けて作り直す |

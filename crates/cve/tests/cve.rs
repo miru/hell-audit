@@ -9,7 +9,7 @@ use hell_audit_core::policy::Policy;
 use hell_audit_core::report::Report;
 use hell_audit_core::{Finding, Severity};
 use hell_audit_cve::web::Web;
-use hell_audit_cve::{Error, check, last, prune};
+use hell_audit_cve::{Error, Options, check, last, prune, with_packages};
 use hell_audit_modules::bundled::modsecurity;
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
@@ -156,6 +156,16 @@ fn at(hours: i64) -> OffsetDateTime {
     OffsetDateTime::UNIX_EPOCH + Duration::days(20_000) + Duration::hours(hours)
 }
 
+const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn opts(hours: i64) -> Options {
+    Options {
+        now: at(hours),
+        wait: WAIT,
+        watch: false,
+    }
+}
+
 fn report(os: &str, version: &str, packages: Value) -> Report {
     let report = json!({
         "schema": 1, "agent_version": "0", "hostname": "x",
@@ -181,7 +191,7 @@ fn ubuntu(packages: &[Value]) -> Report {
 
 fn run(web: &Fake, dir: &Path, report: &Report, policy: &str, hours: i64) -> Vec<Finding> {
     let policy = Policy::parse(policy).unwrap().module("web1", "cve");
-    check(web, dir, "web1", report, &policy, at(hours)).unwrap()
+    check(web, dir, "web1", report, &policy, &opts(hours)).unwrap()
 }
 
 fn short(findings: &[Finding]) -> Vec<(&str, &str, Severity)> {
@@ -272,7 +282,7 @@ fn acknowledged_until_the_day() {
 
     let bad = Policy::parse(&policy.replace(&day.to_string(), "soon")).unwrap();
     let bad = bad.module("web1", "cve");
-    let result = check(&web, dir.path(), "web1", &installed, &bad, at(0));
+    let result = check(&web, dir.path(), "web1", &installed, &bad, &opts(0));
     assert!(matches!(result, Err(Error::Policy(_))));
 }
 
@@ -389,7 +399,7 @@ fn failures_are_not_read_as_no_problem() {
     let dir = tempfile::tempdir().unwrap();
     let installed = ubuntu(&[deb("openssl", "1")]);
     let run_result =
-        |web: &Fake, report: &Report| check(web, dir.path(), "web1", report, &json!({}), at(0));
+        |web: &Fake, report: &Report| check(web, dir.path(), "web1", report, &json!({}), &opts(0));
 
     let mut web = Fake::new().ubuntu("openssl", "UBUNTU-CVE-2026-1001", "", "low");
     web.down = vec!["osv"];
@@ -803,7 +813,7 @@ fn kev_names_for_what_cannot_be_checked() {
         "web1",
         &installed,
         &bad.module("web1", "cve"),
-        at(0),
+        &opts(0),
     );
     assert!(matches!(result, Err(Error::Policy(_))));
 }
@@ -897,7 +907,7 @@ fn go_modules_are_a_hint() {
         "web1",
         &installed,
         &bad.module("web1", "cve"),
-        at(0),
+        &opts(0),
     );
     assert!(matches!(result, Err(Error::Policy(_))));
 }
@@ -1041,15 +1051,15 @@ fn prune_drops_only_what_is_no_longer_used() {
     assert!(!sent.contains("/vulns/"), "{sent}");
     age("kev.json", 300);
 
-    assert_eq!(prune(dir.path(), limit).unwrap(), 3);
+    assert_eq!(prune(dir.path(), limit, WAIT).unwrap(), 3);
     for path in [unused, half, gone] {
         assert!(!path.exists(), "{}", path.display());
     }
     for path in [dir.path().join(used), recent, foreign, kev, outside] {
         assert!(path.exists(), "{}", path.display());
     }
-    assert!(last(dir.path(), "web1").unwrap().is_some());
-    assert_eq!(prune(dir.path(), limit).unwrap(), 0);
+    assert!(last(dir.path(), "web1").unwrap().checked.is_some());
+    assert_eq!(prune(dir.path(), limit, WAIT).unwrap(), 0);
 }
 
 #[test]
@@ -1430,7 +1440,7 @@ fn bad_upstream_settings_are_refused() {
             "web1",
             &ubuntu(&[]),
             &policy,
-            at(0),
+            &opts(0),
         );
         assert!(matches!(result, Err(Error::Policy(_))), "{value}");
     }
@@ -1461,4 +1471,206 @@ fn a_snap_with_the_name_of_a_package_is_not_mixed_up() {
         ]
     );
     assert!(findings[0].message.contains("modsecurity の snap"));
+}
+
+/// 全体の報告と、後から取ったパッケージだけの報告
+#[test]
+fn newer_packages_are_laid_over_the_full_report() {
+    let made_at = |mut report: Report, hours: i64| {
+        report.generated_at = at(hours);
+        report
+    };
+    let full = || {
+        let crs = with_crs("4.20.0");
+        edited(&made_at(crs, 0), |v| {
+            v["modules"]["cargo"] = json!({"version": 1, "duration_ms": 1, "status": "ok",
+                "facts": {"data": {"locks": {}}}});
+        })
+    };
+    let packages = |hours| {
+        let mut p = made_at(ubuntu(&[deb("curl", "2")]), hours);
+        p.partial = true;
+        p
+    };
+    let version = |r: &Report| serde_json::to_string(&r.modules["packages"]).unwrap();
+
+    // 新しければ、パッケージはそちら、CRS の版は全体の報告から
+    let merged = with_packages(full(), Some(packages(2)));
+    assert_eq!(merged.generated_at, at(2));
+    assert!(version(&merged).contains("curl"));
+    assert!(merged.modules.contains_key("modsecurity"));
+    // クレートの一覧が新しい側に無いだけなら、前のものを使う。設定で切ったなら捨てる
+    assert!(merged.modules.contains_key("cargo"));
+    let mut off = packages(2);
+    off.disabled.insert("cargo".into());
+    let merged = with_packages(full(), Some(off));
+    assert!(!merged.modules.contains_key("cargo") && merged.disabled.contains("cargo"));
+
+    // 古いか、無ければ、全体の報告のまま
+    for old in [Some(packages(-1)), Some(packages(0)), None] {
+        let merged = with_packages(full(), old);
+        assert_eq!(merged.generated_at, at(0));
+        assert!(!version(&merged).contains("curl"));
+    }
+
+    // 新しい側で集められなかったのに、前の一覧で「照らした」ことにしない
+    let mut broken = packages(2);
+    broken.modules.clear();
+    let merged = with_packages(full(), Some(broken));
+    let dir = tempfile::tempdir().unwrap();
+    let result = check(
+        &Fake::new(),
+        dir.path(),
+        "web1",
+        &merged,
+        &json!({}),
+        &opts(2),
+    );
+    assert!(matches!(result, Err(Error::NoPackages)), "{result:?}");
+}
+
+#[test]
+fn old_packages_are_reported_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Fake::new();
+    let mut installed = ubuntu(&[]);
+    installed.generated_at = at(0);
+    let policy = "[modules.cve]\npackages_max_age_hours = 4\n";
+    assert_eq!(short(&run(&web, dir.path(), &installed, "", 50)), []);
+    assert_eq!(short(&run(&web, dir.path(), &installed, policy, 4)), []);
+    let findings = run(&web, dir.path(), &installed, policy, 5);
+    assert_eq!(short(&findings), [("cve_packages_stale", "", Warning)]);
+    assert!(findings[0].message.contains("5 時間前"), "{findings:?}");
+}
+
+#[test]
+fn the_short_interval_check_leaves_its_own_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Fake::new();
+    let one = |hours: i64, watch: bool| {
+        let options = Options {
+            watch,
+            ..opts(hours)
+        };
+        check(&web, dir.path(), "web1", &ubuntu(&[]), &json!({}), &options).unwrap();
+        let last = last(dir.path(), "web1").unwrap();
+        (last.checked.unwrap().at, last.watched)
+    };
+    assert_eq!(one(0, false), (at(0), None));
+    assert_eq!(one(2, true), (at(2), Some(at(2))));
+    // 毎日の照合は、短い間隔の流れが動いたことにしない
+    assert_eq!(one(9, false), (at(9), Some(at(2))));
+}
+
+#[test]
+fn a_second_check_waits_for_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Fake::new();
+    let installed = ubuntu(&[]);
+    let hold = || {
+        hell_audit_core::lock::exclusive(&dir.path().join("lock"), std::time::Duration::ZERO)
+            .unwrap()
+            .unwrap()
+    };
+    let held = hold();
+    let once = Options {
+        wait: std::time::Duration::ZERO,
+        ..opts(0)
+    };
+    let result = check(&web, dir.path(), "web1", &installed, &json!({}), &once);
+    assert!(matches!(result, Err(Error::Busy(0))), "{result:?}");
+    let result = prune(dir.path(), at(0), std::time::Duration::ZERO);
+    assert!(matches!(result, Err(Error::Busy(0))), "{result:?}");
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        check(&web, dir.path(), "web1", &installed, &json!({}), &opts(0)).unwrap();
+    });
+}
+
+/// 2 時間ごとの照合は、始まる時刻が少し早い回も、KEV を取り直す
+#[test]
+fn the_kev_list_is_fresh_every_two_hours() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Fake::new();
+    let fetched = |minutes: i64| {
+        web.sent.lock().unwrap().clear();
+        let options = Options {
+            now: at(0) + Duration::minutes(minutes),
+            ..opts(0)
+        };
+        check(&web, dir.path(), "web1", &ubuntu(&[]), &json!({}), &options).unwrap();
+        web.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| u.contains("cisa.gov"))
+    };
+    assert!(fetched(0));
+    // 続けて照らす 2 台めは、取り直さない
+    assert!(!fetched(10));
+    assert!(fetched(118));
+}
+
+/// 通知が、部品の中で増えた CVE を見分けるための番号。critical にしているものだけを、切らずに全部
+#[test]
+fn critical_findings_carry_all_their_cve_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut web = Fake::new().ubuntu("nginx", "UBUNTU-CVE-2026-1900", "2", "low");
+    let ids: Vec<&'static str> = (0..14)
+        .map(|n| &*format!("UBUNTU-CVE-2026-10{n:02}").leak())
+        .collect();
+    for id in &ids {
+        web = web.ubuntu("nginx", id, "2", "high");
+    }
+    web = web.ubuntu("curl", "UBUNTU-CVE-2026-1901", "", "low");
+    let installed = ubuntu(&[deb("nginx", "1"), deb("curl", "1")]);
+    run(&web, dir.path(), &installed, "", 0);
+    let findings = run(&web, dir.path(), &installed, "", 30);
+    let nginx = findings.iter().find(|f| f.subject == "nginx").unwrap();
+    assert_eq!(nginx.severity, Critical);
+    let mut cves = nginx.cves.clone();
+    cves.sort();
+    let want: Vec<&str> = ids
+        .iter()
+        .map(|i| i.trim_start_matches("UBUNTU-"))
+        .collect();
+    assert_eq!(cves, want);
+    for f in findings.iter().filter(|f| f.severity != Critical) {
+        assert!(f.cves.is_empty(), "{f:?}");
+    }
+}
+
+#[test]
+fn ages_come_from_the_policy() {
+    let ages = |text: &str| {
+        let policy = Policy::parse(text).unwrap().module("web1", "cve");
+        hell_audit_cve::Policy::ages(&policy)
+    };
+    let default = ages("");
+    assert_eq!((default.check, default.watch), (Duration::hours(36), None));
+    let short = ages("[modules.cve]\ncheck_max_age_hours = 26\nwatch_max_age_hours = 4.5\n");
+    assert_eq!(short.check, Duration::hours(26));
+    assert_eq!(short.watch, Some(Duration::minutes(270)));
+    for bad in [
+        "check_max_age_hours = 0",
+        "watch_max_age_hours = -1",
+        "packages_max_age_hours = 9000",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::parse(&format!("[modules.cve]\n{bad}\n"))
+            .unwrap()
+            .module("web1", "cve");
+        let result = check(
+            &Fake::new(),
+            dir.path(),
+            "web1",
+            &ubuntu(&[]),
+            &policy,
+            &opts(0),
+        );
+        assert!(matches!(result, Err(Error::Policy(_))), "{bad}: {result:?}");
+    }
 }

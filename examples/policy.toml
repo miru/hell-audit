@@ -135,6 +135,8 @@
 #update_warning_hours = 24.0
 # EPSS (攻撃に使われる見込み) がこの値以上なら重くみる (既定)
 #epss_critical = 0.1
+# 最後の照合がこの時間より古ければ、止まっているとみなす (既定)
+#check_max_age_hours = 36.0
 
 # ---- 標準添付と外部のモジュールを使うか ----
 # false: 報告に入っていても使わない。true: 必ず使う (サーバーの側で切られたら warning)。
@@ -161,6 +163,11 @@
 #[hosts.web1.modules.cve]
 # app1 は hellaudit_cargo_locks に書いた名前。全体の internet は混ざらず、置き換わる
 #internet = ["kernel", "openssl", "nginx", "app1"]
+# 次の 2 つは、CVE を 1 日に何度も照らすとき (tools/cve-watch.sh) だけ書く。書かなければ見ない。
+# 短い間隔の照合の最後が、この時間より古ければ知らせる。2 時間ごとなら、2 回逃したら分かる長さ
+#watch_max_age_hours = 6.0
+# 照らしたパッケージの一覧が、この時間より古ければ知らせる。HELL_AUDIT_PACKAGES を使うとき
+#packages_max_age_hours = 6.0
 
 # 影響が無いと確かめた CVE。理由と期限を必ず書く。期限を過ぎると、また所見に出る
 #[[hosts.web1.modules.cve.acknowledged]]

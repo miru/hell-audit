@@ -21,10 +21,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{DirEntry, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use hell_audit_core::report::{Outcome, Report};
-use hell_audit_core::{Finding, Module, Severity};
+use hell_audit_core::{Finding, Module, Severity, lock};
 use hell_audit_modules::bundled::cargo::{self, Cargo, Lock};
 use hell_audit_modules::packages::{Data, Package, Packages};
 use serde::de::DeserializeOwned;
@@ -33,7 +33,7 @@ use serde_json::Value;
 use thiserror::Error;
 use time::OffsetDateTime;
 
-pub use judge::Policy;
+pub use judge::{Ages, Policy};
 use osv::{Ecosystem, Target};
 use version::Scheme;
 use web::Web;
@@ -51,8 +51,8 @@ pub enum Error {
     Answer(String),
     #[error("方針の [modules.cve]: {0}")]
     Policy(String),
-    #[error("別の照合が動いている")]
-    Busy,
+    #[error("別の照合が動いていて、{0} 秒待っても終わらない")]
+    Busy(u64),
     #[error("JSON: {0}")]
     Json(#[from] serde_json::Error),
     #[error("控えのフォルダ: {0}")]
@@ -131,6 +131,13 @@ struct State {
     baseline: Option<OffsetDateTime>,
     items: Vec<Item>,
     last: Option<Checked>,
+    /// 短い間隔の流れ ([`Options::watch`]) が最後に照らした時刻。毎日の照合では変えない
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    watched: Option<OffsetDateTime>,
 }
 
 /// 最後の照合の所見。レポートに入れる
@@ -141,9 +148,54 @@ pub struct Checked {
     pub findings: Vec<Finding>,
 }
 
-/// 最後の照合の結果。まだ照らしていなければ `None`
-pub fn last(cache: &Path, host: &str) -> Result<Option<Checked>, Error> {
-    Ok(read_state(&state_file(cache, host))?.last)
+/// 控えに残っている、照合の様子
+#[derive(Debug, Default)]
+pub struct Last {
+    /// 最後の照合の結果。まだ照らしていなければ `None`
+    pub checked: Option<Checked>,
+    /// 短い間隔の流れが最後に照らした時刻
+    pub watched: Option<OffsetDateTime>,
+}
+
+pub fn last(cache: &Path, host: &str) -> Result<Last, Error> {
+    let state = read_state(&state_file(cache, host))?;
+    Ok(Last {
+        checked: state.last,
+        watched: state.watched,
+    })
+}
+
+/// 照合のしかた
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    pub now: OffsetDateTime,
+    /// 同じ控えを使う照合が動いているとき、終わるのを待つ時間
+    pub wait: Duration,
+    /// 短い間隔の流れの照合として、時刻を控えに残す
+    pub watch: bool,
+}
+
+/// 全体の報告に、パッケージだけの報告 (`collect --packages-only`) のほうが新しければ、その packages と
+/// cargo を重ねる。CRS の版など、ほかの事実は全体の報告のものを使う
+pub fn with_packages(mut full: Report, packages: Option<Report>) -> Report {
+    let Some(mut newer) = packages.filter(|p| p.generated_at > full.generated_at) else {
+        return full;
+    };
+    for id in [Packages.manifest().id, Cargo.manifest().id] {
+        if let Some(module) = newer.modules.remove(id) {
+            full.modules.insert(id.to_owned(), module);
+            full.disabled.remove(id);
+        } else if newer.disabled.contains(id) {
+            full.modules.remove(id);
+            full.disabled.insert(id.to_owned());
+        } else if id == Packages.manifest().id {
+            // 新しい一覧が無いのに、前の一覧で照らして済ませない (NoPackages になる)
+            full.modules.remove(id);
+        }
+    }
+    full.os = newer.os;
+    full.generated_at = newer.generated_at;
+    full
 }
 
 fn state_file(cache: &Path, host: &str) -> PathBuf {
@@ -165,15 +217,31 @@ pub fn check(
     host: &str,
     report: &Report,
     policy: &Value,
-    now: OffsetDateTime,
+    options: &Options,
 ) -> Result<Vec<Finding>, Error> {
     let policy = Policy::read(policy)?;
     let data = packages(report)?;
     std::fs::create_dir_all(cache)?;
-    let _lock = lock(cache)?;
+    let started = Instant::now();
+    let _lock = exclusive(cache, options.wait)?;
+    // 待った分を足す。足さないと、待っている間に取られた一覧が「先の時刻のもの」になり、取り直してしまう
+    let now = options.now + Duration::from_secs(started.elapsed().as_secs());
     let file = state_file(cache, host);
     let mut before = read_state(&file)?;
     let mut findings = Vec::new();
+    let age = now - report.generated_at;
+    if policy.packages_max_age_hours.is_some_and(|h| age > h) {
+        let message = format!(
+            "照らしたパッケージの一覧が {} 時間前のもの。この後の更新は、結果に入っていない",
+            age.whole_hours()
+        );
+        findings.push(Finding::new(
+            Severity::Warning,
+            "cve_packages_stale",
+            "",
+            message,
+        ));
+    }
     let mut lists = Vec::new();
     let mut unchecked = BTreeSet::new();
     let go = go_targets(&data, &policy);
@@ -255,6 +323,11 @@ pub fn check(
         baseline: before.baseline.or(complete.then_some(now)),
         items: items.into_values().collect(),
         last: None,
+        watched: if options.watch {
+            Some(now)
+        } else {
+            before.watched
+        },
     };
     findings.extend(judge::judge(&state, &policy, now));
     findings.extend(kev_names::judge(&kev, &policy, &present, &state.items, now));
@@ -721,18 +794,15 @@ fn carry_over(items: &mut Items, before: &State, keep: impl Fn(&Item) -> bool) {
 }
 
 /// 同じフォルダを 2 つの照合が同時に書かないようにする。返したものを捨てると外れる
-fn lock(cache: &Path) -> Result<File, Error> {
-    use rustix::fs::{FlockOperation, flock};
-    let file = File::create(cache.join("lock"))?;
-    flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|_| Error::Busy)?;
-    Ok(file)
+fn exclusive(cache: &Path, wait: Duration) -> Result<File, Error> {
+    lock::exclusive(&cache.join("lock"), wait)?.ok_or(Error::Busy(wait.as_secs()))
 }
 
 /// `before` より後に使っていない控えを消し、消した数を返す。消すのは脆弱性の記録
 /// (`osv/<一覧>/*.json`) と、照らさなくなったホストの前の結果 (`hosts/*.json`)、途中で止まった
 /// ときの一時ファイルだけ。ほかのものと、リンクの先には触れない
-pub fn prune(cache: &Path, before: OffsetDateTime) -> Result<usize, Error> {
-    let _lock = lock(cache)?;
+pub fn prune(cache: &Path, before: OffsetDateTime, wait: Duration) -> Result<usize, Error> {
+    let _lock = exclusive(cache, wait)?;
     let before = SystemTime::from(before);
     let mut dirs = vec![cache.join("hosts")];
     for entry in list(&cache.join("osv"))? {
