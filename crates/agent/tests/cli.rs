@@ -1,4 +1,4 @@
-//! 設定のファイルの読み方と、モジュールの一覧。集めるのは Linux だけなので、ここでは動かさない。
+//! 設定のファイルの読み方と、モジュールの一覧。集めるのは Linux だけなので、パッケージの一覧のほかは動かさない。
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -68,4 +68,29 @@ fn the_sample_settings_name_every_module_that_can_be_turned_off() {
         let out = agent(&["check-config", path.to_str().unwrap()]);
         assert!(out.status.success(), "{out:?}");
     }
+}
+
+/// パッケージだけの報告には印が付き、設定で切ったものは動かさない
+#[cfg(target_os = "linux")]
+#[test]
+fn packages_only_is_marked_and_keeps_to_the_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.toml");
+    std::fs::write(&path, "[modules]\ncargo = false\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let out = agent(&[
+        "collect",
+        "--packages-only",
+        "--config",
+        path.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["partial"], true);
+    let modules: Vec<&String> = report["modules"].as_object().unwrap().keys().collect();
+    assert_eq!(modules, ["packages"]);
+    assert_eq!(report["disabled"], serde_json::json!(["cargo"]));
+
+    let both = agent(&["collect", "--packages-only", "--module", "host"]);
+    assert!(!both.status.success());
 }

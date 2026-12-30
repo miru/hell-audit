@@ -13,7 +13,6 @@ workspace = true
 [dependencies]
 hell-audit-core.workspace = true
 hell-audit-modules.workspace = true
-rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

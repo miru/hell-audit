@@ -15,6 +15,9 @@
   loop_control:
     label: "{{ item.item }}"
 
+- name: パッケージだけを集める unit を外す
+  ansible.builtin.include_tasks: packages-absent.yml
+
 - name: 送る部分を外す
   ansible.builtin.include_tasks: send-absent.yml
 

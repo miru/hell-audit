@@ -16,6 +16,10 @@
 # systemd の OnCalendar。1 日 1 回にする。サーバーごとに最大 30 分ずれる
 #hellaudit_on_calendar: "*-*-* 05:00:00"
 
+# CVE の照合を 1 日に何度も動かすとき、パッケージの版だけを集めて送る時刻。空 (既定) なら使わない。
+# 例は 2 時間ごと。監査サーバーの tools/cve-watch.sh と一緒に使う
+#hellaudit_packages_on_calendar: "*-*-* 01/2:40:00"
+
 # ---- 報告を hell-mon に送る (例) ----
 # 受け口のアドレス (https だけ)。書かなければ送らない。トークンはサーバーごとに host_vars に書く
 #hellaudit_receive_url: "https://100.64.0.1:8318"

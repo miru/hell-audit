@@ -111,7 +111,7 @@ enabled = true               # web1 では必ず使う
 | `integrity` | `expected_unowned` | どのパッケージのものでもなくてよいと確かめたファイル |
 | `lynis` | `index_drop` | 強化指数の下がり方 |
 | `correlate` | `skip` | 当てはまらない突き合わせ |
-| `cve` | `internet`、`kernel_subsystems`、`update_warning_hours`、`epss_critical`、`acknowledged`、`kev_names`、`go_modules`、`ghsa` | 外から届く部品、影響が無いと確かめた CVE |
+| `cve` | `internet`、`kernel_subsystems`、`update_warning_hours`、`epss_critical`、`acknowledged`、`kev_names`、`go_modules`、`ghsa`、`check_max_age_hours`、`watch_max_age_hours`、`packages_max_age_hours` | 外から届く部品、影響が無いと確かめた CVE、照合が止まったとみなす時間 |
 
 ここに無いモジュール (sshd、nginx など) には方針の項目が無い。標準添付と外部のモジュールには、どれも [`enabled`](#モジュールを切る) を書ける。
 
@@ -125,6 +125,17 @@ enabled = true               # web1 では必ず使う
 [hosts.web1.modules.cve]
 internet = ["kernel", "openssl", "nginx", "app1"]   # app1 は hellaudit_cargo_locks に書いた名前
 ```
+
+### CVE の照合が止まったら知らせる
+
+```toml
+[modules.cve]
+check_max_age_hours = 36       # 既定。最後の照合がこれより古ければ cve_check_stale
+watch_max_age_hours = 6        # 短い間隔の照合の最後がこれより古ければ cve_watch_stale。書かなければ見ない
+packages_max_age_hours = 6     # 照らしたパッケージの一覧がこれより古ければ cve_packages_stale。書かなければ見ない
+```
+
+どれも warning で、1 から 8760 までの時間。下の 2 つは、[CVE の照合を 1 日に何度も動かす](ai_ja.md#cve-の照合を-1-日に何度も動かす)ときだけ書く。毎日の照合が動いていると `cve_check_stale` は出ないので、短い間隔の照合が止まったことは `watch_max_age_hours` で見る。`packages_max_age_hours` は、パッケージの一覧を何度も送らせていないサーバーに書くと、毎日出てしまう。
 
 ### 影響が無いと確かめた CVE を承認する
 

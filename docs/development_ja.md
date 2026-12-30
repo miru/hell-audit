@@ -58,6 +58,7 @@ flowchart TD
 | portscan の role (使い捨ての Linux、root) | `HELL_AUDIT_DISPOSABLE=1 tools/test-portscan.sh` | ansible-core、nftables、python3、iproute2 |
 | role を入れたサーバーの再起動 (cloud-init の有効な Ubuntu) | `tools/test-boot.sh [イメージ]` | docker |
 | RHEL 系の systemd をコンテナで | `tools/test-role-in-container.sh <イメージ> <実行ファイルのフォルダ>` | Docker、jq |
+| 毎日の流れと短い間隔の流れの通し (Linux。外には何も送らない) | `tools/test-flows.sh <hell-audit の実行ファイル>` | python3、util-linux (`unshare`) |
 | 2 台から hell-mon に届くか | `HELL_AUDIT_DISPOSABLE=1 tools/test-delivery.sh <静的な実行ファイルのフォルダ> <hell-mon のリポジトリ>` | Docker、ansible-core、jq、hell-mon をビルドする道具 |
 | ディストリビューションごとに | `tools/test-in-container.sh <イメージ> <実行ファイルのフォルダ>` | Docker、jq |
 | 上のどれかを Mac の VM で | `tools/in-vm.sh <VM の名前> '<上のコマンド>'` | Lima |

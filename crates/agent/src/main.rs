@@ -15,8 +15,10 @@ use hell_audit_core::host::open_regular;
 use hell_audit_core::report::Report;
 use hell_audit_core::runner::SystemRunner;
 use hell_audit_core::settings::Settings;
-use hell_audit_core::{ModuleSet, OsInfo};
+use hell_audit_core::{Module, ModuleSet, OsInfo};
 use hell_audit_modules::builtin;
+use hell_audit_modules::bundled::cargo::Cargo;
+use hell_audit_modules::packages::Packages;
 use time::OffsetDateTime;
 
 const CONFIG: &str = "/etc/hell-audit/agent.toml";
@@ -39,6 +41,10 @@ enum Command {
         /// このモジュールだけを動かす (何度でも書ける)。設定で切っていても動かす
         #[arg(long = "module")]
         modules: Vec<String>,
+        /// CVE の照合に使う、パッケージとクレートの版だけを集める。1 日に何度も動かすためのもの。
+        /// 設定で切ったものは動かさない。書いた報告は毎日の判定には使われない (hell-audit cve --packages に渡す)
+        #[arg(long, conflicts_with = "modules")]
+        packages_only: bool,
         /// どのモジュールを使うかの設定 (TOML)。書かなければ /etc/hell-audit/agent.toml で、無ければ全部を使う
         #[arg(long)]
         config: Option<PathBuf>,
@@ -54,8 +60,16 @@ fn main() -> Result<()> {
         Command::Collect {
             output,
             modules,
+            packages_only,
             config,
-        } => collect(output.as_deref(), &modules, config.as_deref()),
+        } => {
+            let only = if packages_only {
+                Only::Packages
+            } else {
+                Only::Named(&modules)
+            };
+            collect(output.as_deref(), only, config.as_deref())
+        }
         Command::CheckConfig { config } => read_settings(&config, &builtin()).map(|_| ()),
         Command::Modules => {
             let modules = builtin();
@@ -112,17 +126,33 @@ fn read_settings(path: &Path, modules: &ModuleSet) -> Result<BTreeSet<String>> {
     Settings::disabled(&text, modules).with_context(|| shown.to_string())
 }
 
-fn collect(output: Option<&Path>, only: &[String], config: Option<&Path>) -> Result<()> {
+/// 動かすモジュール
+enum Only<'a> {
+    /// 挙げたもの。空なら全部
+    Named(&'a [String]),
+    /// CVE の照合に使うもの
+    Packages,
+}
+
+fn collect(output: Option<&Path>, only: Only, config: Option<&Path>) -> Result<()> {
     ensure!(cfg!(target_os = "linux"), "監査できるのは Linux だけ");
     let modules = builtin();
+    let for_cve;
+    let (only, by_hand) = match only {
+        Only::Named(names) => (names, !names.is_empty()),
+        Only::Packages => {
+            for_cve = [Packages.manifest().id, Cargo.manifest().id].map(str::to_owned);
+            (&for_cve[..], false)
+        }
+    };
     if let Some(unknown) = only.iter().find(|id| modules.get(id).is_none()) {
         bail!("{unknown} というモジュールは無い");
     }
     // 名前を挙げて動かすのは手での確かめなので、設定で切っていても動かす
-    let disabled = if only.is_empty() {
-        disabled(config, &modules)?
-    } else {
+    let disabled = if by_hand {
         BTreeSet::new()
+    } else {
+        disabled(config, &modules)?
     };
     let os = fs::read_to_string("/etc/os-release").context("/etc/os-release を読めない")?;
     let report = Collector {

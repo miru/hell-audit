@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 2 時間ごとに CVE を照らす launchd の設定のサンプル (macOS の監査サーバー)。
+     ~/Library/LaunchAgents/ に置き、/path/to と /Users/you を自分のものに書き換えてから、次で動かす
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.hell-audit.cve.plist -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.example.hell-audit.cve</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/hell-audit/tools/cve-watch.sh</string>
+    <string>/Users/you/.config/hell-audit/daily.sh</string>
+  </array>
+  <!-- 秒。眠っている間に過ぎた分は、起きたときに 1 回だけ動く -->
+  <key>StartInterval</key><integer>7200</integer>
+  <key>StandardErrorPath</key><string>/Users/you/hell-audit/cve-watch.log</string>
+</dict>
+</plist>

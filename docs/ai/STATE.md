@@ -4,10 +4,10 @@
 > 直していない弱点と、実際のサーバーへの反映の進み具合は書かない (D103)。
 > `状態` は `済` `作業中` `未着手` `止まっている` のどれか。id は変えず、使い回さない。
 
-- 更新日: 2026-12-29
+- 更新日: 2026-12-30
 - ブランチ: 開発は `develop`、`main` はリリースだけ (D101)。どちらもこの公開のリポジトリにある (D103)
 - 版: 0.3.0 (初めての正式なリリース、D102。自己監査の記録は `docs/audits/v0.3.0.md`)
-- 仕様書: `SPEC_CHANGES.md` の S43 まで入れた (2026-12-29)。待っているものは無い
+- 仕様書: `SPEC_CHANGES.md` の S43 まで入れた (2026-12-29)。S44〜S50 (D104、D105) が、ユーザーの確認を待っている
 - 前身のツールから反映した版: 収集スクリプト 1.22.0 まで (2026-12-20)。1.22.0 の AppArmor の件数は、モジュール apparmor にした (D76)。前身の lynis の対処 (2026-12-18〜20) は、防御の role `hell_defense_lynis` にした (D77)。2026-12-21 の ModSecurity の除外 (決めた送信元からの MCP の要求だけ検査しない) は、`helldef_modsecurity_exclusions` の書き方としてサンプルと防御の手引きに入れた。2026-12-15 に、この版の監査の項目のうち hell に無かったもの (ホストと更新、ファイアウォール、auditd と突き合わせ、強化と改ざん、CVE) を足した。次に見るときは、前身の変更の記録をこの版の後から読む
 - 今の段階: P3、P5、P6
 
@@ -75,6 +75,7 @@ GitHub Actions は手動でだけ動かす (D27)。代わりに、手元の Mac 
 | role を入れたサーバーの再起動の確かめ | `tools/test-boot.sh [イメージ]` (docker が要る) |
 | ModSecurity の設定のひな形の確かめ (Debian 系。sudo は要らず、サーバーの設定も変えない) | `tools/test-modsecurity.sh <CRS のアーカイブ>` (nginx、libnginx-mod-http-modsecurity、ansible-core、python3 が要る) |
 | RHEL 系の systemd での確かめ | `tools/test-role-in-container.sh <イメージ> <実行ファイルのフォルダ>` (Docker と jq が要る) |
+| 毎日の流れと短い間隔の流れの通し (Linux) | `tools/test-flows.sh <hell-audit の実行ファイル>` (python3 と `unshare` が要る。外には何も送らない) |
 | 2 台から hell-mon に届くかの確かめ (使い捨ての Linux で、sudo) | `HELL_AUDIT_DISPOSABLE=1 tools/test-delivery.sh <静的な実行ファイルのフォルダ> <hell-mon のリポジトリ>` (Docker、ansible-core、jq、hell-mon をビルドする道具が要る)。CI が使う hell-mon の版は `ci.yml` の `ref` に固定してある |
 | ディストリビューションでの確かめ | `tools/test-in-container.sh <イメージ> <実行ファイルのフォルダ>` (Docker と jq が要る) |
 | 上の Linux での確かめを、手元の Mac で | `tools/in-vm.sh hell-audit '<上のコマンド>'`。VM は `limactl start --tty=false --name=hell-audit --plain --cpus=6 --memory=6 --disk=40 template:ubuntu-26.04` で作り、上の各行に要るものと、rustup、nodejs、npm、acl を入れる。SELinux の確かめは `template:rocky-9` の VM で `tools/test-role.sh`。ビルドの target は `aarch64-unknown-linux-musl` |

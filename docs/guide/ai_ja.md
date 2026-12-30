@@ -97,6 +97,53 @@ max_age_hours = 36
 
 最後に終わってから 36 時間を過ぎると、hell-mon の画面の上と MCP の `list_sources` に警告が出る。hell-mon が読めるように、毎日の流れは hell-mon の `serve` と同じユーザーで動かす。
 
+## CVE の照合を 1 日に何度も動かす
+
+毎日の流れとは別に、CVE の照合と通知だけを `tools/cve-watch.sh` で短い間隔 (2 時間ごとなど) に動かせる。使わなくてもよい。
+
+```mermaid
+flowchart LR
+  P["サーバー<br>パッケージだけの報告<br>(任意)"] --> X["作業のフォルダ<br>(終わったら消す)"]
+  D["毎日の報告"] --> X
+  X --> C["hell-audit cve --watch"]
+  C <--> K[("cve/<br>毎日の流れと同じ控え")]
+  C --> N["hell-audit notify<br>CVE の critical だけ"]
+  N <--> S[("notify-cve/")]
+```
+
+| 使うもの | 毎日の流れ | 短い間隔の照合 |
+| --- | --- | --- |
+| `reports/`、`out/`、`notify/`、`last-run.json` | 書く | 書かない (`HELL_MON` が空なら `reports/` を読む) |
+| `cve/` (CVE の控え) | 書く | 書く。同時に動いたら、後の方が 10 分まで待つ |
+| `notify-cve/`、`cve-last-run.json` | 使わない | 書く |
+
+控えは 1 つなので、CVE を初めて見つけた時刻は両方で同じになる。毎日の判定、推移、「新しい」「なくなった」は変わらない (CVE の所見は、もともと前の報告と比べない)。
+
+1. 通知の設定を写す。毎日の通知とは別のファイルにする
+
+   ```bash
+   install -m 600 examples/notify-cve.toml ~/.config/hell-audit/notify-cve.toml
+   ```
+
+2. `daily.sh` に次を足す。毎日の流れも同じファイルを読むので、`HELL_AUDIT_PACKAGES` は両方に効く
+
+   ```bash
+   HELL_AUDIT_NOTIFY_CVE=$HOME/.config/hell-audit/notify-cve.toml
+   HELL_AUDIT_PACKAGES=yes    # パッケージだけの報告も使うとき。使わないなら空
+   ```
+
+3. 手で 1 回動かし、サンプル ([launchd](../../examples/launchd/com.example.hell-audit.cve.plist)、[systemd](../../examples/systemd/)) を毎日の流れと同じように置く
+
+   ```bash
+   tools/cve-watch.sh ~/.config/hell-audit/daily.sh
+   ```
+
+`HELL_AUDIT_PACKAGES` が空なら、照らすのは毎日の報告の一覧だけ。新しく公表された CVE は見つかるが、サーバーで更新を当てたことは、次の毎日の報告まで分からない。すぐに分かるようにするには、サーバーから[パッケージの一覧だけを何度も送らせる](deploy_ja.md#パッケージの一覧だけを何度も送る)。
+
+止まったことに気付くには、方針に期限を書く。毎日の流れのレポートと通知に、所見 `cve_watch_stale` と `cve_packages_stale` が出る ([方針の書き方](policy_ja.md#cve-の照合が止まったら知らせる))。
+
+同じ失敗は、20 時間 (`repeat_hours`) に 1 回だけ知らせる。失敗した段階の出力は標準エラー (launchd と systemd の記録) に出る。
+
 ## 2. 通知の送り先を決める
 
 送り先は、通知の設定のファイル (`notify.toml`) で選ぶ。送り先を変える、増やすときは、このファイルだけを書き換える。
@@ -112,6 +159,9 @@ install -m 600 examples/notify.toml ~/.config/hell-audit/notify.toml   # サン�
 ```toml
 # ~/.config/hell-audit/notify.toml
 only_changes = false          # true なら、新しい問題か、なくなった問題がある日だけ送る
+# min_severity = "critical"   # この重さから知らせる。既定は warning
+# modules = ["cve"]           # このモジュールの所見だけを知らせる。既定は全部
+# repeat_hours = 20           # 変わっていないことを、もう一度知らせるまでの時間 (下の説明)
 
 [[destination]]
 kind = "slack"                # slack、discord、webhook
@@ -145,7 +195,14 @@ stateDiagram-v2
 | 問題がなくなった日 | そのことを 1 回 |
 | どこかの段階が失敗した日 | 失敗した段階の名前 |
 
-「新しい問題」は、前に知らせていない所見と、前より重くなった所見。送れなかった日は控えを書き換えないので、次の日にまた新しい問題として送る。`only_changes = true` (または `--only-changes`) なら、新しい問題かなくなった問題があるときだけ送る。
+「新しい問題」は、前に知らせていない所見、前より重くなった所見、critical の CVE の番号が増えた所見 (CVE の所見は部品ごとに 1 件なので、番号も見る)。送れなかった日は控えを書き換えないので、次の日にまた新しい問題として送る。`only_changes = true` (または `--only-changes`) なら、新しい問題かなくなった問題があるときだけ送る。
+
+`only_changes` で短い間隔で動かしても、次のものは `repeat_hours` (既定は 20 時間) が過ぎるまで繰り返さない。
+
+- 前に問題を知らせたのに、監査に出てこないホスト
+- `--state` を付けた `--failure` の、同じ文 (`--state` を付けなければ毎回送る)。いったん直って、時間内にまた同じ失敗をしたときも送らない
+
+`min_severity` か `modules` で絞ったときは、通知の文に範囲を書く。範囲から外れただけの問題は「なくなった」と言わない。範囲を変えるときは、控えのフォルダ (`--state`) も別にする。同じ控えを使う通知が同時に動いたら、後の方が 5 分まで待つ。
 
 ## 3. AI に MCP で読ませる
 

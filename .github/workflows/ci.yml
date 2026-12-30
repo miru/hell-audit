@@ -93,7 +93,7 @@ jobs:
         with:
           persist-credentials: false
           repository: ${{ github.repository_owner }}/hell-mon
-          ref: db0dde9c2387ac7d71eefcb597422543bf1145cf # claude/receive
+          ref: f6446bcf00d0ad9fb01604038418e585318db7aa # develop (パッケージだけの報告を受ける版)
           path: hell-mon
       - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl

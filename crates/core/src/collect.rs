@@ -46,6 +46,7 @@ impl Collector {
             generated_at: now,
             modules,
             disabled: self.disabled.clone(),
+            partial: !only.is_empty(),
         }
     }
 

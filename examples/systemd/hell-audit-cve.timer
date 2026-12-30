@@ -1,0 +1,14 @@
+# 2 時間ごとの CVE の照合のタイマーのサンプル。~/.config/systemd/user/ に置き、次で動かす
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now hell-audit-cve.timer
+# ログアウトしている間も動かすには loginctl enable-linger が要る
+[Unit]
+Description=hell-audit: 短い間隔の CVE の照合と通知
+
+[Timer]
+# サーバーがパッケージだけの報告を送る時刻 (hellaudit_packages_on_calendar) の少し後にする
+OnCalendar=*-*-* 00/2:10
+Persistent=true
+
+[Install]
+WantedBy=timers.target

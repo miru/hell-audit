@@ -1,0 +1,15 @@
+# hell-audit の role が置いたもの。手で変えても、次の実行で元に戻る
+[Unit]
+Description=hell-audit: パッケージの版だけを集める (読むだけ)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hell-audit-agent collect --packages-only --output /var/lib/hell-audit/packages.json
+{% if hellaudit_receive_url %}
+# 前の回の分を送り直している途中なら、新しい一覧で始めからやり直す。送れなくても、集めたことは成功のまま
+ExecStartPost=-/usr/bin/systemctl --no-block restart hell-audit-send-packages.service
+{% endif %}
+TimeoutStartSec=30min
+Nice=19
+IOSchedulingClass=idle
+# ProtectSystem や NoNewPrivileges などは、監査で見える世界を変えるので付けない (docs/ai/DECISIONS.md の D23)

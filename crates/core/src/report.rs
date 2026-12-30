@@ -34,6 +34,10 @@ pub struct Report {
     /// 監査サーバーが知っていて、切ってよいものだけを使う
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled: BTreeSet<String>,
+    /// 一部のモジュールだけを動かした報告 (`collect --packages-only` と `--module`)。毎日の判定と推移には
+    /// 使わない。1 日の全体の報告と取り違えると、ほかのモジュールが消えたように見える
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

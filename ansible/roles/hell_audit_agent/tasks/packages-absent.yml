@@ -1,0 +1,34 @@
+- name: パッケージだけを集める unit があるか
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ item }}"
+  loop:
+    - hell-audit-packages.timer
+    - hell-audit-packages.service
+  register: hellaudit_packages_installed
+
+- name: パッケージだけを集めるのを止める
+  ansible.builtin.systemd_service:
+    name: "{{ item.item }}"
+    state: stopped
+    enabled: "{{ false if item.item is search('timer$') else omit }}"
+  loop: "{{ hellaudit_packages_installed.results | selectattr('stat.exists') }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: パッケージだけの報告を送る unit を外す
+  ansible.builtin.include_tasks: packages-send-absent.yml
+
+- name: パッケージだけを集める unit と報告を消す
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/hell-audit-packages.timer
+    - /etc/systemd/system/hell-audit-packages.service
+    - /var/lib/hell-audit/packages.json
+  register: hellaudit_packages_removed
+
+- name: systemd に読み直させる (パッケージだけを集める unit)
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: hellaudit_packages_removed is changed and not ansible_check_mode

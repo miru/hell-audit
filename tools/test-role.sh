@@ -27,6 +27,7 @@ play() {
   (cd "$(dirname "$0")/../ansible" && ansible-playbook -i "$work/hosts.yml" audited.yml "$@")
 }
 placed=(/usr/local/bin/hell-audit-agent /var/lib/hell-audit /etc/hell-audit
+  /etc/systemd/system/hell-audit-packages.{service,timer}
   /usr/local/sbin/hell-audit-aide-accept
   /etc/systemd/system/hell-audit-collect.{service,timer})
 none_left() {
@@ -73,6 +74,26 @@ play -e '{"hellaudit_modules": {"lynis": false, "docker": false}, "hellaudit_hos
 [[ "$(grep = /etc/hell-audit/agent.toml | xargs)" == "docker = false lynis = true webscan = false" ]]
 play >/dev/null
 if grep -q lynis /etc/hell-audit/agent.toml; then echo "設定が元に戻らない" >&2; exit 1; fi
+
+echo "== パッケージの版だけを、別のファイルに、別の時刻で集める"
+[[ ! -e /etc/systemd/system/hell-audit-packages.timer ]]
+packages='{"hellaudit_packages_on_calendar": "*-*-* 01/2:40:00"}'
+play -e "$packages" >/dev/null
+play -e "$packages" | tee "$work/again"
+grep -q 'changed=0 ' "$work/again"
+systemctl is-active hell-audit-packages.timer
+# role が始めた、毎日の収集の終わりを待ってから比べる
+systemctl start hell-audit-collect.service
+daily="$(sha256sum /var/lib/hell-audit/report.json)"
+systemctl start hell-audit-packages.service
+jq -e '.partial and (.modules | keys == ["cargo", "packages"])' /var/lib/hell-audit/packages.json >/dev/null
+# 毎日の報告には触れない
+sha256sum --check --quiet <<<"$daily"
+play >/dev/null
+[[ ! -e /etc/systemd/system/hell-audit-packages.timer && ! -e /var/lib/hell-audit/packages.json ]]
+if systemctl is-active --quiet hell-audit-packages.timer; then exit 1; fi
+# 外すときの確かめのために、もう一度入れておく
+play -e "$packages" >/dev/null
 
 echo "== AIDE が、増えたファイルを見つける"
 # 指標は小数なので、整数に直す (jq 1.7 は 1.0 と書く)

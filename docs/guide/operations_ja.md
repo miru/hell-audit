@@ -78,6 +78,8 @@ flowchart TD
 | `evaluation_failed` | 方針の綴り、または agent と hell-audit の版の違い。両方を同じ版にそろえる |
 | `security_updates_pending` | 同じセキュリティ更新が 3 回続けて残っている。更新を当てる |
 | `cve_update_pending`、`cve_exploited` | 直った版を入れる。外から届く部品かを方針の `internet` で教える |
+| `cve_check_stale`、`cve_watch_stale` | 毎日の流れか、短い間隔の照合 (`tools/cve-watch.sh`) が止まっている。launchd か systemd の記録を見る |
+| `cve_packages_stale` | サーバーからパッケージの一覧が届いていない。サーバーで `systemctl status hell-audit-packages.timer hell-audit-send-packages`、受け口で `hell-mon receive list` |
 | `firewall_inactive` | ファイアウォールが止まっている。意図したものか確かめる |
 | `config_change_without_audit` | 設定が変わったのに監査の記録が無い。誰が変えたか確かめる |
 | `aide_changed` などの aide の所見 | 下の「AIDE の差分が出たとき」 |

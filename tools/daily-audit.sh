@@ -9,6 +9,8 @@
 #   HELL_AUDIT_HOME       作業のフォルダ。reports/、cve/、notify/、out/<日付>/、last-run.json を置く
 #   HELL_AUDIT_POLICY     判定の方針 (空なら使わない)
 #   HELL_MON              hell-mon の実行ファイル。空なら書き出さず、reports/ をそのまま使う
+#   HELL_AUDIT_PACKAGES   yes なら、パッケージだけの報告も CVE の照合に使う (tools/cve-watch.sh と同じ設定にする)。
+#                         packages/<ホスト>/ に置く。書かなければ使わない
 #   HELL_AUDIT_NOTIFY     通知の設定 (notify.toml。送り先と送る条件)。空なら知らせない
 #
 # 終了コード: 0 は全部の段階が動いた (問題の有無は通知とレポートで分かる)。1 はどこかの段階が失敗した。
@@ -42,6 +44,15 @@ if [[ -n "${HELL_MON-}" ]]; then
     rm -rf "$home/reports.old"
     mv "$home/reports" "$home/reports.old" && mv "$fresh" "$home/reports" && rm -rf "$home/reports.old"
   fi
+  if [[ -n "${HELL_AUDIT_PACKAGES-}" ]]; then
+    fresh="$home/packages.new"
+    rm -rf "$fresh"
+    "$HELL_MON" receive export --packages "$fresh" 2>"$out/export-packages.log" ||
+      failed+=("パッケージだけの報告の書き出し (export-packages.log)")
+    # 書き出せなければ、前の回の一覧も使わず、毎日の報告の一覧で照らす
+    rm -rf "$home/packages"
+    [[ -d "$fresh" ]] && mv "$fresh" "$home/packages"
+  fi
 fi
 
 # 2. ホストごとに、いちばん新しい報告 (レポートが判定するのと同じ、generated_at の順) の CVE を照らす。
@@ -50,7 +61,11 @@ for dir in "$home"/reports/*/; do
   [[ -d "$dir" ]] || continue
   host="$(basename "$dir")"
   [[ -n "$(find "$dir" -maxdepth 1 -name '*.json' -type f | head -n 1)" ]] || continue
-  "$HELL_AUDIT" cve --host "$host" --cache "$home/cve" ${policy[@]+"${policy[@]}"} "$dir" >"$out/cve-$host.txt" 2>&1
+  # 短い間隔の流れより古い一覧で照らすと、直したはずの問題が毎朝戻って見える
+  newer=()
+  [[ -n "${HELL_AUDIT_PACKAGES-}" && -d "$home/packages/$host" ]] && newer=(--packages "$home/packages/$host")
+  "$HELL_AUDIT" cve --host "$host" --cache "$home/cve" ${policy[@]+"${policy[@]}"} \
+    ${newer[@]+"${newer[@]}"} "$dir" >"$out/cve-$host.txt" 2>&1
   (($? <= 1)) || failed+=("CVE の照合 ($host)")
 done
 

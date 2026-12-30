@@ -5,6 +5,7 @@
       - hellaudit_state == 'absent' or (hellaudit_agent_src == '' and hellaudit_agent_sha256 == '') or (hellaudit_agent_src | length > 0 and hellaudit_agent_sha256 is match('^[0-9a-f]{64}$'))
       - hellaudit_receive_url is match('^(https://[^/ ]+/*)?$')
       - hellaudit_state == 'absent' or hellaudit_receive_url == '' or hellaudit_receive_token is match('^hellmon_ingest_[0-9a-f]{64}$')
+      - hellaudit_packages_on_calendar is match('^[^\n]*$')
       - hellaudit_modules_merged | dict2items | rejectattr('key', 'match', '^[a-z][a-z0-9-]*$') | length == 0
       - hellaudit_modules_merged.values() | reject('boolean') | length == 0
       - not (hellaudit_aide | bool) or (hellaudit_modules_merged.aide | default(true))

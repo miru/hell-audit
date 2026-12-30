@@ -9,6 +9,10 @@
     state: stopped
   when: hellaudit_send_installed.stat.exists
 
+# 送るユーザーで動いている間は、ユーザーを消せない
+- name: パッケージだけの報告を送る unit を外す
+  ansible.builtin.include_tasks: packages-send-absent.yml
+
 - name: 送る設定を消す
   ansible.builtin.file:
     path: "{{ item }}"

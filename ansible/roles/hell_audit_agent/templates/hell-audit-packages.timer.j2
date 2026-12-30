@@ -1,0 +1,13 @@
+# hell-audit の role が置いたもの。手で変えても、次の実行で元に戻る
+[Unit]
+Description=hell-audit: CVE の照合のために、パッケージの版だけを何度も集める
+
+[Timer]
+OnCalendar={{ hellaudit_packages_on_calendar }}
+RandomizedDelaySec=5m
+FixedRandomDelay=true
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

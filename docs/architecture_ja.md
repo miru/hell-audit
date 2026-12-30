@@ -246,7 +246,9 @@ sequenceDiagram
 - 外に出るのは、パッケージやクレートの名前と版、CVE の番号、方針の `ghsa` に書いた GitHub のリポジトリの名前だけ。どのサーバーのものかは送らない
 - 通信は OS の `curl` (7.66 以上) で行う。TLS の更新を OS に任せるため。`https_proxy` を使える
 - 照らせないもの (snap、ディストリビューションが作っていないパッケージ、CentOS Stream など) は、黙って飛ばさずに `cve_not_checked` や `cve_unsupported_os` で知らせる
-- `hell-audit report --cve-cache` は、この控えから最後の照合の結果を読む。36 時間より古ければ `cve_check_stale`
+- `hell-audit report --cve-cache` は、この控えから最後の照合の結果を読む。36 時間 (方針の `check_max_age_hours`) より古ければ `cve_check_stale`
+- 1 日に何度も照らすときは `tools/cve-watch.sh` を使う。サーバーからパッケージだけの報告 (`"partial": true`) を受け取れば、`--packages` で全体の報告に重ねる。CRS の版など、ほかの事実は全体の報告から読む。`"partial": true` の報告は、毎日の判定と推移では無いものとして扱う
+- 控えのフォルダは鍵 (`lock`、`crates/core/src/lock.rs`) で 1 つずつ使う。ほかの照合が動いていれば `--wait` 秒 (既定 600) まで待つ。短い間隔の照合 (`--watch`) は時刻を別に残し、止まったら `cve_watch_stale` で分かる
 
 ## 何台分かのレポート
 

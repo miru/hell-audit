@@ -17,7 +17,8 @@ use crate::{Error, Items, read_json, write_json};
 const KEV: &str =
     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 const EPSS: &str = "https://api.first.org/data/v1/epss";
-const KEV_AGE: Duration = Duration::hours(2);
+/// 2 時間ごとの照合が、毎回取り直すように、2 時間より少し短くする (始まる時刻は毎回少しずれる)
+const KEV_AGE: Duration = Duration::minutes(105);
 const EPSS_AGE: Duration = Duration::hours(24);
 /// 1 回に聞ける CVE の数
 const EPSS_CHUNK: usize = 100;

@@ -31,6 +31,35 @@ pub struct Policy {
     pub(crate) go_modules: BTreeMap<String, String>,
     /// 部品 (ソースパッケージか snap の名前) → 作者が勧告を出す GitHub のリポジトリ
     pub(crate) ghsa: BTreeMap<String, Source>,
+    /// 最後の照合がこれより古ければ、止まっているとみなす
+    #[serde(deserialize_with = "hours")]
+    check_max_age_hours: Duration,
+    /// 短い間隔の流れの、最後の照合がこれより古ければ知らせる。書かなければ見ない
+    #[serde(deserialize_with = "some_hours")]
+    watch_max_age_hours: Option<Duration>,
+    /// 照らしたパッケージの一覧がこれより古ければ知らせる。書かなければ見ない
+    #[serde(deserialize_with = "some_hours")]
+    pub(crate) packages_max_age_hours: Option<Duration>,
+}
+
+/// 照合の結果が古いとみなすまでの時間
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ages {
+    pub check: Duration,
+    pub watch: Option<Duration>,
+}
+
+/// 1 時間から 1 年まで。0 や負の数は、いつも古いことになる
+fn hours<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Duration, D::Error> {
+    let hours = f64::deserialize(value)?;
+    if !(1.0..=8760.0).contains(&hours) {
+        return Err(serde::de::Error::custom("時間は 1 から 8760"));
+    }
+    Ok(Duration::seconds_f64(hours * 3600.0))
+}
+
+fn some_hours<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Duration>, D::Error> {
+    hours(value).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -89,6 +118,9 @@ impl Default for Policy {
             kev_names: BTreeMap::new(),
             go_modules: BTreeMap::new(),
             ghsa: BTreeMap::new(),
+            check_max_age_hours: Duration::hours(36),
+            watch_max_age_hours: None,
+            packages_max_age_hours: None,
         }
     }
 }
@@ -127,6 +159,15 @@ impl Policy {
                 .map_err(|e| Error::Policy(format!("ghsa の {component}: {e}")))?;
         }
         Ok(policy)
+    }
+
+    /// レポートで使う期限。方針が読めなければ既定 (そのときは照合のほうが失敗して知らせる)
+    pub fn ages(value: &Value) -> Ages {
+        let policy = Policy::read(value).unwrap_or_default();
+        Ages {
+            check: policy.check_max_age_hours,
+            watch: policy.watch_max_age_hours,
+        }
     }
 
     /// 影響がないと確かめた組で、その日を過ぎていないか
@@ -320,7 +361,10 @@ pub(crate) fn judge(state: &State, policy: &Policy, now: OffsetDateTime) -> Vec<
                 format!("{subject} {installed} に、直った版の無い CVE が {count} 件: {cves}"),
             ),
         };
-        out.push(Finding::new(*severity, code, subject, message));
+        let mut finding = Finding::new(*severity, code, subject, message);
+        let critical = items.iter().filter(|(s, _)| *s == Severity::Critical);
+        finding.cves = critical.map(|(_, i)| i.cve.clone()).collect();
+        out.push(finding);
     }
     out
 }

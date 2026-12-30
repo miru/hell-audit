@@ -58,6 +58,7 @@ flowchart TD
 | The portscan role (disposable Linux, root) | `HELL_AUDIT_DISPOSABLE=1 tools/test-portscan.sh` | ansible-core, nftables, python3, iproute2 |
 | Rebooting a server with the roles (Ubuntu with cloud-init) | `tools/test-boot.sh [image]` | docker |
 | systemd on the RHEL family in a container | `tools/test-role-in-container.sh <image> <executables folder>` | Docker, jq |
+| The daily run and the short-interval run end to end (Linux, sends nothing outside) | `tools/test-flows.sh <hell-audit executable>` | python3, util-linux (`unshare`) |
 | Whether reports reach hell-mon from 2 hosts | `HELL_AUDIT_DISPOSABLE=1 tools/test-delivery.sh <static executables folder> <hell-mon repository>` | Docker, ansible-core, jq, tools to build hell-mon |
 | Per distribution | `tools/test-in-container.sh <image> <executables folder>` | Docker, jq |
 | Any of the above in a VM on a Mac | `tools/in-vm.sh <VM name> '<command above>'` | Lima |

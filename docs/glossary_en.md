@@ -22,6 +22,8 @@ Words used in hell-audit's documents and messages. Program messages and some doc
 | history | 履歴 | Earlier reports of the same host. Used to see what increased or got worse |
 | correlation | 突き合わせ | Checks that compare facts from several modules. The module name of its findings is `correlate` |
 | cache | 控え | The folder where `hell-audit cve` keeps the vulnerability lists it fetched and the results of the previous check |
+| short-interval check | 短い間隔の照合 | `tools/cve-watch.sh`. Runs only the CVE check and its notification several times a day |
+| packages-only report | パッケージだけの報告 | A report from `hell-audit-agent collect --packages-only`. Marked `"partial": true` and used only for the CVE check |
 | receive endpoint | 受け口 | `hell-mon receive` in hell-mon. Receives and stores the reports sent from servers |
 | send unit | 送信の unit | `hell-audit-send.service`. Sends the report as a dedicated non-root user |
 | baseline | 基準 | The record of file states that AIDE compares against. A person rebuilds it, with a reason |

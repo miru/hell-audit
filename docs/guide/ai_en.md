@@ -95,6 +95,53 @@ max_age_hours = 36
 
 When 36 hours have passed since the last finished run, a warning appears at the top of the hell-mon screen and in `list_sources` of its MCP server. Run the daily audit as the same user as hell-mon's `serve`, so that hell-mon can read the file.
 
+## Check CVEs several times a day
+
+Separately from the daily run, `tools/cve-watch.sh` runs only the CVE check and its notification at a short interval, such as every 2 hours. This is optional.
+
+```mermaid
+flowchart LR
+  P["Server<br>packages-only report<br>(optional)"] --> X["Working directory<br>(removed at the end)"]
+  D["Daily report"] --> X
+  X --> C["hell-audit cve --watch"]
+  C <--> K[("cve/<br>same cache as the daily run")]
+  C --> N["hell-audit notify<br>critical CVEs only"]
+  N <--> S[("notify-cve/")]
+```
+
+| Files | Daily run | Short-interval check |
+| --- | --- | --- |
+| `reports/`, `out/`, `notify/`, `last-run.json` | Written | Not written (with an empty `HELL_MON`, `reports/` is read) |
+| `cve/` (CVE cache) | Written | Written. If both run at once, the later one waits up to 10 minutes |
+| `notify-cve/`, `cve-last-run.json` | Not used | Written |
+
+There is one cache, so both agree on when a CVE was first seen. Daily evaluation, trends, "new" and "resolved" do not change (CVE findings have never been compared with the previous report).
+
+1. Copy the notification settings. Use a separate file from the daily notification
+
+   ```bash
+   install -m 600 examples/notify-cve.toml ~/.config/hell-audit/notify-cve.toml
+   ```
+
+2. Add the following to `daily.sh`. The daily run reads the same file, so `HELL_AUDIT_PACKAGES` applies to both
+
+   ```bash
+   HELL_AUDIT_NOTIFY_CVE=$HOME/.config/hell-audit/notify-cve.toml
+   HELL_AUDIT_PACKAGES=yes    # also use packages-only reports; leave empty if you do not
+   ```
+
+3. Run it once by hand, then install the samples ([launchd](../../examples/launchd/com.example.hell-audit.cve.plist), [systemd](../../examples/systemd/)) in the same way as for the daily run
+
+   ```bash
+   tools/cve-watch.sh ~/.config/hell-audit/daily.sh
+   ```
+
+With an empty `HELL_AUDIT_PACKAGES`, only the package list in the daily report is checked. Newly published CVEs are found, but an update installed on a server is not noticed until the next daily report. To notice it soon, let the servers [send only the package list several times a day](deploy_en.md#sending-only-the-package-list-several-times-a-day).
+
+To notice when it stops, write a limit in the policy. The findings `cve_watch_stale` and `cve_packages_stale` then appear in the report and notification of the daily run ([Writing the policy](policy_en.md#be-told-when-the-cve-check-stops)).
+
+The same failure is told only once per 20 hours (`repeat_hours`). The output of the failed step goes to standard error (the launchd or systemd log).
+
 ## 2. Choose where notifications go
 
 Destinations are chosen in the notification settings file (`notify.toml`). To change or add a destination, edit only this file.
@@ -110,6 +157,9 @@ install -m 600 examples/notify.toml ~/.config/hell-audit/notify.toml   # sample
 ```toml
 # ~/.config/hell-audit/notify.toml
 only_changes = false          # true: send only on days with new or resolved problems
+# min_severity = "critical"   # notify from this severity; default warning
+# modules = ["cve"]           # notify only findings of these modules; default all
+# repeat_hours = 20           # hours before telling something unchanged again (see below)
 
 [[destination]]
 kind = "slack"                # slack, discord, webhook
@@ -130,7 +180,14 @@ The URL never appears in command arguments (it goes to curl in a config file) or
 | The day problems are gone | That, once |
 | A day a step failed | The names of the failed steps |
 
-"New problems" are findings not notified before and findings that became more severe. On a day sending fails the state is not rewritten, so they are sent as new again the next day. With `only_changes = true` (or `--only-changes`), a message is sent only when there are new or resolved problems.
+"New problems" are findings not notified before, findings that became more severe, and findings that gained a critical CVE number (there is one CVE finding per package, so the numbers are compared too). On a day sending fails the state is not rewritten, so they are sent as new again the next day. With `only_changes = true` (or `--only-changes`), a message is sent only when there are new or resolved problems.
+
+With `only_changes`, even at a short interval, the following are not repeated until `repeat_hours` (20 by default) have passed.
+
+- A host with notified problems that no longer appears in the audit
+- The same `--failure` text with `--state` (without `--state` it is sent every time). It also stays silent if the failure was fixed and then happened again within that time
+
+When `min_severity` or `modules` narrows the notification, the message says so. A problem that only left the scope is not called resolved. Use a separate state directory (`--state`) for each scope. If two notifications use the same state at once, the later one waits up to 5 minutes.
 
 ## 3. Let AI read over MCP
 

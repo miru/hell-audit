@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034
-# 毎日の流れ (tools/daily-audit.sh) の設定のサンプル。監査サーバーに置く。
+# 毎日の流れ (tools/daily-audit.sh) と、短い間隔の CVE の照合 (tools/cve-watch.sh) の設定のサンプル。監査サーバーに置く。
 #   install -m 600 examples/daily.sh ~/.config/hell-audit/daily.sh
 #   tools/daily-audit.sh ~/.config/hell-audit/daily.sh
 # 説明: docs/guide/ai_ja.md の「毎日の流れを置く」。
@@ -19,3 +19,13 @@ HELL_MON=/usr/local/bin/hell-mon
 
 # 通知の設定 (examples/notify.toml)。空なら知らせない
 HELL_AUDIT_NOTIFY=$HOME/.config/hell-audit/notify.toml
+
+# ---- 1 日に何度も CVE を照らすとき (tools/cve-watch.sh) だけ使うもの ----
+# 説明: docs/guide/ai_ja.md の「CVE の照合を 1 日に何度も動かす」。
+
+# yes なら、サーバーが 1 日に何度も送る、パッケージだけの報告も使う (毎日の流れも読む)。
+# サーバー側は Ansible の hellaudit_packages_on_calendar で動かす
+HELL_AUDIT_PACKAGES=
+
+# CVE の通知の設定 (examples/notify-cve.toml)。空なら知らせない。毎日の通知とは別のファイルにする
+HELL_AUDIT_NOTIFY_CVE=
